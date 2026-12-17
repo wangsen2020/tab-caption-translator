@@ -169,10 +169,12 @@ export class AsrEngine {
 
       const spec = getModelSpec(this.loadedModelId);
       const inferOpts = spec.multilingual
-        ? {
-            language: options.whisperLanguage || 'english',
-            task: 'transcribe'
-          }
+        ? options.whisperLanguage && options.whisperLanguage !== 'auto'
+          ? {
+              language: options.whisperLanguage,
+              task: 'transcribe'
+            }
+          : { task: 'transcribe' }
         : undefined;
 
       const t0 = performance.now();
@@ -191,5 +193,15 @@ export class AsrEngine {
     const next = this.queue.then(task, task);
     this.queue = next.catch(() => {});
     return next;
+  }
+
+  async dispose() {
+    if (this.transcriber && typeof this.transcriber.dispose === 'function') {
+      await this.transcriber.dispose().catch(() => {});
+    }
+    this.transcriber = null;
+    this.loadedModelId = '';
+    this.loadedDevice = '';
+    this.loadingPromise = null;
   }
 }

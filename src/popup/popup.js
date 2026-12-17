@@ -1,4 +1,8 @@
-import { MODEL_CATALOG } from '../core/config.js';
+import {
+  MODEL_CATALOG,
+  SOURCE_LANG_OPTIONS,
+  autoSelectModelForSourceLang
+} from '../core/config.js';
 
 const statusBadge = document.getElementById('status-badge');
 const btnToggleCapture = document.getElementById('btn-toggle-capture');
@@ -10,11 +14,17 @@ const deviceTag = document.getElementById('device-tag');
 const statusText = document.getElementById('status-text');
 
 const selModel = document.getElementById('sel-model');
+const selSourceLang = document.getElementById('sel-source-lang');
+const selSentenceMode = document.getElementById('sel-sentence-mode');
 const selDevice = document.getElementById('sel-device');
 const selMode = document.getElementById('sel-mode');
+const selNativeMode = document.getElementById('sel-native-mode');
+const selAutofade = document.getElementById('sel-autofade');
 const selProvider = document.getElementById('sel-provider');
 const rngFont = document.getElementById('rng-font');
 const valFont = document.getElementById('val-font');
+const rngOpacity = document.getElementById('rng-opacity');
+const valOpacity = document.getElementById('val-opacity');
 const ollamaRow = document.getElementById('ollama-row');
 const inpOllamaModel = document.getElementById('inp-ollama-model');
 
@@ -35,6 +45,13 @@ for (const m of MODEL_CATALOG) {
   selModel.appendChild(opt);
 }
 
+for (const lang of SOURCE_LANG_OPTIONS) {
+  const opt = document.createElement('option');
+  opt.value = lang.code;
+  opt.textContent = lang.label;
+  selSourceLang.appendChild(opt);
+}
+
 function sendBg(type, payload = {}) {
   return chrome.runtime.sendMessage({ type, ...payload });
 }
@@ -43,11 +60,18 @@ function applyConfig(cfg) {
   if (!cfg) return;
   currentConfig = cfg;
   selModel.value = cfg.modelId;
+  selSourceLang.value = cfg.sourceLang || 'auto';
+  selSentenceMode.value = cfg.sentenceMode || 'sentence';
   selDevice.value = cfg.devicePreference;
   selMode.value = cfg.displayMode;
+  selNativeMode.value = cfg.preferNativeCaptions !== false ? 'native' : 'asr';
+  selAutofade.value = String(cfg.autoFadeSec ?? 6);
   selProvider.value = cfg.translatorProvider;
   rngFont.value = String(cfg.fontSize);
   valFont.textContent = `${cfg.fontSize}px`;
+  const opacityPct = Math.round((cfg.bgOpacity ?? 0.58) * 100);
+  rngOpacity.value = String(opacityPct);
+  valOpacity.textContent = `${opacityPct}%`;
   inpOllamaModel.value = cfg.ollamaModel || 'qwen3:8b-local';
   ollamaRow.classList.toggle('hidden', cfg.translatorProvider !== 'ollama');
   btnToggleLock.textContent = cfg.locked ? '解锁穿透' : '锁定穿透';
@@ -130,19 +154,22 @@ btnToggleCapture.addEventListener('click', async () => {
       return;
     }
 
-    // Prepare offscreen first so streamId is consumed immediately on receipt
-    await sendBg('BG_PREPARE_OFFSCREEN');
+    const probe = await sendBg('BG_PROBE_NATIVE', { tabId: tab.id }).catch(() => null);
     let streamId = '';
-    if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
-      streamId = await new Promise((resolve, reject) => {
-        chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
-          if (chrome.runtime.lastError || !id) {
-            reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
-          } else {
-            resolve(id);
-          }
+    if (!probe?.available) {
+      // Prepare offscreen first so streamId is consumed immediately on receipt
+      await sendBg('BG_PREPARE_OFFSCREEN');
+      if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
+        streamId = await new Promise((resolve, reject) => {
+          chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
+            if (chrome.runtime.lastError || !id) {
+              reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
+            } else {
+              resolve(id);
+            }
+          });
         });
-      });
+      }
     }
 
     const res = await sendBg('BG_START_CAPTURE', { tabId: tab.id, streamId });
@@ -164,8 +191,23 @@ btnToggleLock.addEventListener('click', () => {
 });
 
 selModel.addEventListener('change', () => patchConfig({ modelId: selModel.value }));
+selSourceLang.addEventListener('change', async () => {
+  const sourceLang = selSourceLang.value;
+  const curModel = selModel.value;
+  const nextModel = autoSelectModelForSourceLang(curModel, sourceLang);
+  const patch = nextModel !== curModel ? { sourceLang, modelId: nextModel } : { sourceLang };
+  await patchConfig(patch);
+  if (nextModel !== curModel) {
+    setStatusText('已自动切换多语言模型 Whisper Base');
+  }
+});
+selSentenceMode.addEventListener('change', () => patchConfig({ sentenceMode: selSentenceMode.value }));
 selDevice.addEventListener('change', () => patchConfig({ devicePreference: selDevice.value }));
 selMode.addEventListener('change', () => patchConfig({ displayMode: selMode.value }));
+selNativeMode.addEventListener('change', () =>
+  patchConfig({ preferNativeCaptions: selNativeMode.value === 'native' })
+);
+selAutofade.addEventListener('change', () => patchConfig({ autoFadeSec: Number(selAutofade.value) }));
 selProvider.addEventListener('change', () => {
   ollamaRow.classList.toggle('hidden', selProvider.value !== 'ollama');
   patchConfig({ translatorProvider: selProvider.value });
@@ -175,6 +217,11 @@ rngFont.addEventListener('input', () => {
   const val = Number(rngFont.value);
   valFont.textContent = `${val}px`;
   patchConfig({ fontSize: val });
+});
+rngOpacity.addEventListener('input', () => {
+  const pct = Number(rngOpacity.value);
+  valOpacity.textContent = `${pct}%`;
+  patchConfig({ bgOpacity: Number((pct / 100).toFixed(2)) });
 });
 
 btnTestAsr.addEventListener('click', async () => {

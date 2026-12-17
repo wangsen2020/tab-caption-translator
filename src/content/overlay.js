@@ -3,10 +3,16 @@ import {
   DEFAULT_BOX_HEIGHT,
   MIN_BOX_HEIGHT,
   clampOverlayHeight,
+  computePagePlaybackState,
   computeVerticalResize,
   computeVideoBadgeRect,
   isEligibleVideoRect
 } from '../core/overlay-layout.js';
+import {
+  NativeCaptionTracker,
+  extractNativeCaptionText,
+  hasNativeCaptionSource
+} from '../core/native-captions.js';
 
 (() => {
   if (globalThis.__TCT_OVERLAY_INSTALLED__) return;
@@ -98,7 +104,13 @@ import {
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      transition: opacity 0.2s ease, background-color 0.2s ease;
+      transition: opacity 0.35s ease, background-color 0.2s ease;
+    }
+    .tct-box.is-faded {
+      opacity: 0;
+    }
+    .tct-box:hover {
+      opacity: 1 !important;
     }
     .tct-box.is-locked {
       pointer-events: none;
@@ -328,12 +340,20 @@ import {
     displayMode: 'bilingual',
     fontSize: 18,
     bgOpacity: 0.58,
+    autoFadeSec: 6,
     locked: false,
     maxLines: 20
   };
   const items = []; // [{ original, translated, meta }]
   let badgeCapturing = false;
   let badgePendingAuth = false;
+  let isHoveringBox = false;
+  let fadeTimer = null;
+  let nativeWatchActive = false;
+  let nativePollTimer = null;
+  const nativeTracker = new NativeCaptionTracker();
+  let lastSentPaused = null;
+  let playbackSyncTimer = null;
 
   // Video top-right badge manager (X, LinkedIn, Facebook, and injected pages)
   const badgeMap = new Map();
@@ -462,11 +482,93 @@ import {
   document.addEventListener('scroll', scheduleSyncBadges, { capture: true, passive: true });
   window.addEventListener('resize', scheduleSyncBadges, { passive: true });
 
+  function scheduleAutoFade() {
+    if (fadeTimer) {
+      clearTimeout(fadeTimer);
+      fadeTimer = null;
+    }
+    const fadeSec = Number(currentConfig.autoFadeSec ?? 6);
+    if (!fadeSec || fadeSec <= 0 || !badgeCapturing || isHoveringBox || box.classList.contains('is-hidden')) {
+      box.classList.remove('is-faded');
+      return;
+    }
+    fadeTimer = setTimeout(() => {
+      fadeTimer = null;
+      if (badgeCapturing && !isHoveringBox && !box.classList.contains('is-hidden')) {
+        box.classList.add('is-faded');
+      }
+    }, fadeSec * 1000);
+  }
+
+  function revealAndResetFade() {
+    box.classList.remove('is-faded');
+    scheduleAutoFade();
+  }
+
+  function checkAndEmitNativeCaption() {
+    if (!nativeWatchActive) return;
+    const extracted = extractNativeCaptionText(document);
+    const accepted = nativeTracker.accept(extracted.text);
+    if (accepted) {
+      chrome.runtime
+        .sendMessage({
+          type: 'BG_NATIVE_CAPTION',
+          original: accepted,
+          source: extracted.source || 'native'
+        })
+        .catch(() => {});
+    }
+  }
+
+  function startNativeWatch() {
+    stopNativeWatch();
+    nativeWatchActive = true;
+    nativeTracker.reset();
+    checkAndEmitNativeCaption();
+    nativePollTimer = setInterval(checkAndEmitNativeCaption, 250);
+  }
+
+  function stopNativeWatch() {
+    nativeWatchActive = false;
+    if (nativePollTimer) {
+      clearInterval(nativePollTimer);
+      nativePollTimer = null;
+    }
+    nativeTracker.reset();
+  }
+
+  function syncPagePlayback() {
+    playbackSyncTimer = null;
+    if (!badgeCapturing || nativeWatchActive) return;
+    const state = computePagePlaybackState(document.querySelectorAll('video'));
+    const paused = state.hasVideos ? !state.anyAudiblePlaying : false;
+    if (paused !== lastSentPaused) {
+      lastSentPaused = paused;
+      chrome.runtime.sendMessage({ type: 'BG_VIDEO_PLAYBACK_STATE', paused }).catch(() => {});
+    }
+  }
+
+  function schedulePlaybackSync() {
+    if (playbackSyncTimer) clearTimeout(playbackSyncTimer);
+    playbackSyncTimer = setTimeout(syncPagePlayback, 150);
+  }
+
   const domObserver = new MutationObserver(() => {
     scheduleSyncBadges();
+    if (nativeWatchActive) {
+      checkAndEmitNativeCaption();
+    }
   });
   if (document.documentElement) {
-    domObserver.observe(document.documentElement, { childList: true, subtree: true });
+    domObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+  }
+  const onVideoMediaEvent = (e) => {
+    if (e.target && e.target.tagName === 'VIDEO') {
+      schedulePlaybackSync();
+    }
+  };
+  for (const evt of ['play', 'playing', 'pause', 'ended', 'volumechange']) {
+    document.addEventListener(evt, onVideoMediaEvent, true);
   }
   setInterval(syncVideoBadges, 1000);
   syncVideoBadges();
@@ -486,6 +588,7 @@ import {
     box.classList.toggle('is-locked', Boolean(currentConfig.locked));
     unlockPill.classList.toggle('is-visible', Boolean(currentConfig.locked) && !box.classList.contains('is-hidden'));
     trimItems();
+    scheduleAutoFade();
   }
 
   function clearLines() {
@@ -494,7 +597,14 @@ import {
   }
 
   function hideAndClear() {
+    stopNativeWatch();
+    lastSentPaused = null;
+    if (fadeTimer) {
+      clearTimeout(fadeTimer);
+      fadeTimer = null;
+    }
     clearLines();
+    box.classList.remove('is-faded');
     box.classList.add('is-hidden');
     unlockPill.classList.remove('is-visible');
     badgeCapturing = false;
@@ -540,27 +650,42 @@ import {
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `加载 ${st.progress.device?.toUpperCase() || 'WebGPU'} 模型：${st.progress.percent || 0}%`;
+      revealAndResetFade();
     } else if (st.state === 'loading_model') {
       badgeCapturing = true;
       badgePendingAuth = false;
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = st.message || '正在加载 WebGPU 模型…';
+      revealAndResetFade();
     } else if (st.state === 'listening') {
       badgeCapturing = true;
       badgePendingAuth = false;
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
-      statusBar.textContent = `本地 ${String(st.deviceUsed || 'webgpu').toUpperCase()} 识别中`;
+      statusBar.textContent =
+        st.deviceUsed === 'native'
+          ? '原生字幕直译中 (零GPU)'
+          : `本地 ${String(st.deviceUsed || 'webgpu').toUpperCase()} 识别中`;
+      revealAndResetFade();
     } else if (st.state === 'error') {
       badgeCapturing = false;
+      lastSentPaused = null;
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `异常: ${st.message || ''}`;
+      revealAndResetFade();
     } else if (st.state === 'idle') {
       badgeCapturing = false;
+      lastSentPaused = null;
+      stopNativeWatch();
       statusBar.classList.remove('is-empty');
       statusBar.textContent = st.message || '已停止监听';
+      box.classList.remove('is-faded');
+      if (fadeTimer) {
+        clearTimeout(fadeTimer);
+        fadeTimer = null;
+      }
     }
     updateBadgesAppearance();
   }
@@ -568,6 +693,7 @@ import {
   function addCaption(cap) {
     if (!cap || !cap.original) return;
     box.classList.remove('is-hidden');
+    revealAndResetFade();
     if (cap.isRevision && cap.previousText) {
       const idx = items.findIndex((it) => it.original === cap.previousText);
       if (idx >= 0) {
@@ -616,6 +742,16 @@ import {
     };
     (edge === 'top' ? resizeTop : resizeBottom).classList.add('is-resizing');
   }
+
+  box.addEventListener('mouseenter', () => {
+    isHoveringBox = true;
+    revealAndResetFade();
+  });
+
+  box.addEventListener('mouseleave', () => {
+    isHoveringBox = false;
+    scheduleAutoFade();
+  });
 
   resizeTop.addEventListener('mousedown', (e) => startResize('top', e));
   resizeBottom.addEventListener('mousedown', (e) => startResize('bottom', e));
@@ -707,13 +843,35 @@ import {
       sendResponse({ ok: true });
       return false;
     }
+    if (msg.type === 'TCT_PROBE_NATIVE_CAPTIONS') {
+      const extracted = extractNativeCaptionText(document);
+      sendResponse({
+        ok: true,
+        available: hasNativeCaptionSource(document),
+        text: extracted.text,
+        source: extracted.source
+      });
+      return false;
+    }
+    if (msg.type === 'TCT_START_NATIVE_WATCH') {
+      startNativeWatch();
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (msg.type === 'TCT_STOP_NATIVE_WATCH') {
+      stopNativeWatch();
+      sendResponse({ ok: true });
+      return false;
+    }
     if (msg.type === 'TCT_INIT') {
       if (msg.reset) {
         clearLines();
       }
       badgePendingAuth = false;
       badgeCapturing = Boolean(msg.state?.capturing);
+      lastSentPaused = null;
       box.classList.remove('is-hidden');
+      revealAndResetFade();
       applyConfig(msg.config);
       applyStatus(msg.state);
       updateBadgesAppearance();

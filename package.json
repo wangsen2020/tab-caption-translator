@@ -1,6 +1,6 @@
 {
   "name": "tab-caption-translator",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Chrome MV3 extension that captures live tab audio and runs local WebGPU speech recognition (Moonshine/Whisper via Transformers.js) with real-time translation overlay.",
   "type": "module",
   "scripts": {
