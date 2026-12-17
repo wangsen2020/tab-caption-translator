@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "CapTrans – 网页视频实时字幕翻译",
+    "description": "扩展名称"
+  },
+  "extDesc": {
+    "message": "基于本地 WebGPU 语音识别与原生字幕直译，为 X、YouTube、B站、LinkedIn 等网页视频提供实时双语悬浮字幕。",
+    "description": "扩展简介"
+  },
+  "cmdToggleCapture": {
+    "message": "开启/停止当前网页实时字幕监听",
+    "description": "快捷键说明"
+  }
+}
