@@ -53,6 +53,12 @@ function applyConfig(cfg) {
   btnToggleLock.textContent = cfg.locked ? '解锁穿透' : '锁定穿透';
 }
 
+function setStatusText(text) {
+  const clean = String(text || '');
+  statusText.textContent = clean;
+  statusText.title = clean;
+}
+
 function applyState(st) {
   if (!st) return;
   currentState = st;
@@ -80,9 +86,9 @@ function applyState(st) {
 
   if (st.state === 'loading_model' && st.progress) {
     const fileNote = st.progress.file ? ` (${st.progress.file.split('/').pop()})` : '';
-    statusText.textContent = `正在加载 ${String(st.progress.device || 'webgpu').toUpperCase()} 模型：${st.progress.percent || 0}%${fileNote}`;
+    setStatusText(`正在加载 ${String(st.progress.device || 'webgpu').toUpperCase()} 模型：${st.progress.percent || 0}%${fileNote}`);
   } else if (st.message) {
-    statusText.textContent = st.message;
+    setStatusText(st.message);
   }
 }
 
@@ -107,7 +113,7 @@ btnToggleCapture.addEventListener('click', async () => {
     if (currentState?.capturing) {
       const res = await sendBg('BG_STOP_CAPTURE');
       if (!res?.ok) {
-        statusText.textContent = `停止失败：${res?.error || '未知错误'}`;
+        setStatusText(`停止失败：${res?.error || '未知错误'}`);
       } else {
         applyState(res.state);
       }
@@ -116,11 +122,11 @@ btnToggleCapture.addEventListener('click', async () => {
 
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id) {
-      statusText.textContent = '启动失败：未找到当前活动标签页';
+      setStatusText('启动失败：未找到当前活动标签页');
       return;
     }
     if (/^(chrome|edge|about|chrome-extension):/i.test(tab.url || '')) {
-      statusText.textContent = '启动失败：系统内部页面不支持音频采集，请切到视频网页';
+      setStatusText('启动失败：系统内部页面不支持音频采集，请切到视频网页');
       return;
     }
 
@@ -141,12 +147,12 @@ btnToggleCapture.addEventListener('click', async () => {
 
     const res = await sendBg('BG_START_CAPTURE', { tabId: tab.id, streamId });
     if (!res?.ok) {
-      statusText.textContent = `启动失败：${res?.error || '未知错误'}`;
+      setStatusText(`启动失败：${res?.error || '未知错误'}`);
     } else {
       applyState(res.state);
     }
   } catch (err) {
-    statusText.textContent = `操作失败：${err?.message || err}`;
+    setStatusText(`操作失败：${err?.message || err}`);
   } finally {
     btnToggleCapture.disabled = false;
     capSpinner.classList.add('hidden');
@@ -208,7 +214,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'POPUP_STATE') {
     applyState(msg.state);
   } else if (msg.type === 'POPUP_CAPTION' && msg.caption) {
-    statusText.textContent = `最新识别：${msg.caption.original}`;
+    setStatusText(`最新识别：${msg.caption.original}`);
   }
 });
 
