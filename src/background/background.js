@@ -16,6 +16,8 @@ let cacheLoadPromise = cacheStore.load();
 let cachedConfig = null;
 let creatingOffscreen = null;
 let pendingAutoStartTabId = null;
+let nativeCaptureMode = false;
+let idleUnloadTimer = null;
 const overlayTabIds = new Set();
 let runtimeState = {
   capturing: false,
@@ -45,7 +47,7 @@ async function updateConfig(patch) {
   const next = normalizeConfig({ ...cur, ...(patch || {}) });
   cachedConfig = next;
   await chrome.storage.local.set({ [CONFIG_STORAGE_KEY]: next });
-  sendToOffscreen('OFFSCREEN_UPDATE_CONFIG', next).catch(() => {});
+  sendToExistingOffscreen('OFFSCREEN_UPDATE_CONFIG', next).catch(() => {});
   if (runtimeState.activeTabId !== null) {
     chrome.tabs.sendMessage(runtimeState.activeTabId, { type: 'TCT_CONFIG', config: next }).catch(() => {});
   }
@@ -78,6 +80,19 @@ async function ensureOffscreenDocument() {
   await creatingOffscreen;
 }
 
+async function sendToExistingOffscreen(type, payload = {}) {
+  const contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
+  });
+  if (contexts.length === 0) return null;
+  return chrome.runtime.sendMessage({
+    target: 'offscreen',
+    type,
+    payload
+  });
+}
+
 async function sendToOffscreen(type, payload = {}) {
   await ensureOffscreenDocument();
   const res = await chrome.runtime.sendMessage({
@@ -89,6 +104,45 @@ async function sendToOffscreen(type, payload = {}) {
     throw new Error(res?.error || `Offscreen error for ${type}`);
   }
   return res;
+}
+
+function clearIdleUnloadTimer() {
+  if (idleUnloadTimer) {
+    clearTimeout(idleUnloadTimer);
+    idleUnloadTimer = null;
+  }
+}
+
+async function unloadOffscreenModel() {
+  clearIdleUnloadTimer();
+  if (runtimeState.capturing) return false;
+  try {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
+    });
+    if (contexts.length > 0) {
+      await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_DISPOSE_MODEL', payload: {} }).catch(() => {});
+      if (chrome.offscreen && typeof chrome.offscreen.closeDocument === 'function') {
+        await chrome.offscreen.closeDocument().catch(() => {});
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleIdleUnload(cfg) {
+  clearIdleUnloadTimer();
+  const ms = cfg?.idleUnloadMs ?? 180000;
+  if (!ms || ms <= 0) return;
+  idleUnloadTimer = setTimeout(() => {
+    idleUnloadTimer = null;
+    if (!runtimeState.capturing) {
+      unloadOffscreenModel().catch(() => {});
+    }
+  }, ms);
 }
 
 function broadcastRuntime() {
@@ -175,7 +229,22 @@ async function handleOffscreenTranscript(msgPayload) {
   chrome.runtime.sendMessage({ target: 'popup', type: 'POPUP_CAPTION', caption }).catch(() => {});
 }
 
+async function probeTabNativeCaptions(tabId, config) {
+  if (!config?.preferNativeCaptions || !tabId) {
+    return { available: false, source: '' };
+  }
+  await ensureContentOverlay(tabId, config, { reset: false });
+  const probe = await chrome.tabs
+    .sendMessage(tabId, { type: 'TCT_PROBE_NATIVE_CAPTIONS' })
+    .catch(() => null);
+  return {
+    available: Boolean(probe?.available),
+    source: probe?.source || ''
+  };
+}
+
 async function startTabCapture(tabId, preAcquiredStreamId = '') {
+  clearIdleUnloadTimer();
   await ensureCacheLoaded();
   const cfg = await getConfig();
   let targetTabId = tabId;
@@ -188,10 +257,45 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
     targetTabId = tab.id;
   }
 
+  if (runtimeState.capturing && runtimeState.activeTabId && runtimeState.activeTabId !== targetTabId) {
+    await stopTabCapture();
+    clearIdleUnloadTimer();
+  }
+
   // Clear stale overlays on other tabs and reset the target tab's overlay before starting new capture
   await clearOtherOverlays(targetTabId);
-  await ensureOffscreenDocument();
   await ensureContentOverlay(targetTabId, cfg, { reset: true });
+
+  // Prefer native captions on YouTube/Bilibili/HTML5 <track> (zero-GPU fast-path)
+  if (cfg.preferNativeCaptions && !preAcquiredStreamId) {
+    const probe = await chrome.tabs
+      .sendMessage(targetTabId, { type: 'TCT_PROBE_NATIVE_CAPTIONS' })
+      .catch(() => null);
+    if (probe?.available) {
+      nativeCaptureMode = true;
+      if (pendingAutoStartTabId === targetTabId) {
+        pendingAutoStartTabId = null;
+      }
+      runtimeState = {
+        ...runtimeState,
+        capturing: true,
+        activeTabId: targetTabId,
+        state: 'listening',
+        deviceUsed: 'native',
+        modelId: probe.source || 'native',
+        message: '原生字幕直译中 (零GPU占用)',
+        rms: 0,
+        speaking: false,
+        progress: null
+      };
+      await chrome.tabs.sendMessage(targetTabId, { type: 'TCT_START_NATIVE_WATCH' }).catch(() => {});
+      broadcastRuntime();
+      return runtimeState;
+    }
+  }
+
+  nativeCaptureMode = false;
+  await ensureOffscreenDocument();
 
   const streamId =
     preAcquiredStreamId ||
@@ -240,16 +344,23 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
 
 async function stopTabCapture() {
   const prevTabId = runtimeState.activeTabId;
-  try {
-    const contexts = await chrome.runtime.getContexts({
-      contextTypes: ['OFFSCREEN_DOCUMENT'],
-      documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
-    });
-    if (contexts.length > 0) {
-      await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_STOP_CAPTURE', payload: {} });
+  const wasNative = nativeCaptureMode;
+  nativeCaptureMode = false;
+
+  if (wasNative && prevTabId !== null) {
+    await chrome.tabs.sendMessage(prevTabId, { type: 'TCT_STOP_NATIVE_WATCH' }).catch(() => {});
+  } else {
+    try {
+      const contexts = await chrome.runtime.getContexts({
+        contextTypes: ['OFFSCREEN_DOCUMENT'],
+        documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
+      });
+      if (contexts.length > 0) {
+        await chrome.runtime.sendMessage({ target: 'offscreen', type: 'OFFSCREEN_STOP_CAPTURE', payload: {} });
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
   await cacheStore.flushNow();
@@ -268,6 +379,7 @@ async function stopTabCapture() {
     chrome.tabs.sendMessage(prevTabId, { type: 'TCT_STATUS', state: runtimeState }).catch(() => {});
   }
   broadcastRuntime();
+  scheduleIdleUnload(await getConfig());
   return runtimeState;
 }
 
@@ -403,7 +515,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === 'BG_STOP_CAPTURE') {
       const st = await stopTabCapture();
       sendResponse({ ok: true, state: st });
+    } else if (msg.type === 'BG_PROBE_NATIVE') {
+      const cfg = await getConfig();
+      const probe = await probeTabNativeCaptions(msg.tabId || null, cfg);
+      sendResponse({ ok: true, ...probe });
+    } else if (msg.type === 'BG_NATIVE_CAPTION') {
+      await handleOffscreenTranscript({
+        tabId: sender?.tab?.id || runtimeState.activeTabId,
+        original: msg.original,
+        deviceUsed: 'native',
+        modelId: msg.source || 'native',
+        asrMs: 0
+      });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'BG_VIDEO_PLAYBACK_STATE') {
+      if (runtimeState.capturing && !nativeCaptureMode && sender?.tab?.id === runtimeState.activeTabId) {
+        sendToOffscreen('OFFSCREEN_SET_PAUSED', { paused: Boolean(msg.paused) }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+    } else if (msg.type === 'BG_UNLOAD_MODEL') {
+      const unloaded = await unloadOffscreenModel();
+      sendResponse({ ok: true, unloaded });
     } else if (msg.type === 'BG_TEST_ASR') {
+      clearIdleUnloadTimer();
       const cfg = await getConfig();
       const res = await sendToOffscreen('OFFSCREEN_TEST_ASR', {
         audioUrl: msg.audioUrl,

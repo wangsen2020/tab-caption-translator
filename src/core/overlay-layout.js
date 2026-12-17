@@ -83,3 +83,21 @@ export function isActiveTabError(errOrMsg) {
   const msg = typeof errOrMsg === 'string' ? errOrMsg : errOrMsg?.message || String(errOrMsg || '');
   return /has not been invoked|activeTab|permission/i.test(msg);
 }
+
+/**
+ * Evaluate whether any <video> on the page is actively playing audible media.
+ */
+export function computePagePlaybackState(videos) {
+  const list = videos ? Array.from(videos) : [];
+  if (list.length === 0) {
+    return { hasVideos: false, anyAudiblePlaying: false };
+  }
+  const anyAudiblePlaying = list.some((v) => {
+    if (!v) return false;
+    const playing = !v.paused && !v.ended;
+    const audible = !v.muted && (v.volume === undefined || v.volume > 0);
+    const ready = v.readyState === undefined || v.readyState >= 2;
+    return playing && audible && ready;
+  });
+  return { hasVideos: true, anyAudiblePlaying };
+}

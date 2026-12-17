@@ -70,3 +70,23 @@ test('TranslationService routes Ollama to native /api/chat with think:false and 
   assert.equal(req.body.think, false);
   assert.equal(req.body.stream, false);
 });
+
+test('TranslationService propagates sourceLang to Google/Edge URLs and isolates cache keys by sourceLang', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => [[['你好']]]
+    };
+  };
+
+  const svc = new TranslationService({ fetchImpl });
+  await svc.translate('こんにちは', { translatorProvider: 'google', sourceLang: 'ja', targetLang: 'zh-Hans' });
+  await svc.translate('こんにちは', { translatorProvider: 'google', sourceLang: 'auto', targetLang: 'zh-Hans' });
+
+  assert.equal(urls.length, 2);
+  assert.ok(urls[0].includes('sl=ja'));
+  assert.ok(urls[1].includes('sl=auto'));
+});

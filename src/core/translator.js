@@ -1,3 +1,5 @@
+import { resolveSourceLangSpec } from './config.js';
+
 export function mapGoogleTargetLang(targetLang) {
   const lower = String(targetLang || 'zh-Hans').toLowerCase();
   if (lower === 'zh-hans' || lower === 'zh-cn' || lower === 'zh') return 'zh-CN';
@@ -170,10 +172,11 @@ export class EdgeTranslator {
     return jwt;
   }
 
-  async translate(text, targetLang) {
+  async translate(text, targetLang, sourceLang = 'auto') {
     const jwt = await this.getToken();
     const to = encodeURIComponent(targetLang || 'zh-Hans');
-    const url = `https://api-edge.cognitive.microsofttranslator.com/translate?from=&to=${to}&api-version=3.0&includeSentenceLength=true`;
+    const from = encodeURIComponent(resolveSourceLangSpec(sourceLang).edgeFrom || '');
+    const url = `https://api-edge.cognitive.microsofttranslator.com/translate?from=${from}&to=${to}&api-version=3.0&includeSentenceLength=true`;
     const res = await this.fetchImpl(url, {
       method: 'POST',
       headers: {
@@ -201,10 +204,11 @@ export class GoogleTranslator {
     this.fetchImpl = options.fetchImpl || globalThis.fetch.bind(globalThis);
   }
 
-  async translate(text, targetLang) {
+  async translate(text, targetLang, sourceLang = 'auto') {
+    const sl = encodeURIComponent(resolveSourceLangSpec(sourceLang).googleSl || 'auto');
     const tl = encodeURIComponent(mapGoogleTargetLang(targetLang));
     const q = encodeURIComponent(text);
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tl}&dt=t&q=${q}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${q}`;
     const res = await this.fetchImpl(url, { method: 'GET' });
     if (!res.ok) throw new Error(`Google HTTP ${res.status}`);
     const data = await res.json();
@@ -264,10 +268,11 @@ export class TranslationService {
 
   buildKey(text, cfg = {}) {
     const provider = cfg.translatorProvider || 'auto';
+    const sourceLang = cfg.sourceLang || 'auto';
     const targetLang = cfg.targetLang || 'zh-Hans';
     const extra = provider === 'ollama' ? `${cfg.ollamaBaseUrl || ''}|${cfg.ollamaModel || ''}` : '';
     const norm = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
-    return `${provider}::${targetLang}::${extra}::${norm}`;
+    return `${provider}::${sourceLang}::${targetLang}::${extra}::${norm}`;
   }
 
   isCoolingDown(name) {
@@ -291,14 +296,15 @@ export class TranslationService {
     }
 
     const provider = cfg.translatorProvider || 'auto';
+    const sourceLang = cfg.sourceLang || 'auto';
     const targetLang = cfg.targetLang || 'zh-Hans';
     let translated = '';
     let providerUsed = provider;
 
     if (provider === 'google') {
-      translated = await this.google.translate(clean, targetLang);
+      translated = await this.google.translate(clean, targetLang, sourceLang);
     } else if (provider === 'edge') {
-      translated = await this.edge.translate(clean, targetLang);
+      translated = await this.edge.translate(clean, targetLang, sourceLang);
     } else if (provider === 'ollama') {
       translated = await this.ollama.translate(clean, targetLang, cfg);
     } else {
@@ -311,7 +317,7 @@ export class TranslationService {
       const errors = [];
       for (const candidate of list) {
         try {
-          translated = await candidate.impl.translate(clean, targetLang);
+          translated = await candidate.impl.translate(clean, targetLang, sourceLang);
           providerUsed = candidate.name;
           this.cooldowns.delete(candidate.name);
           break;

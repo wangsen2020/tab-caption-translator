@@ -1,10 +1,12 @@
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
 import { VadSegmenter } from '../core/vad-segmenter.js';
 import { TranscriptDeduplicator } from '../core/dedup.js';
+import { SentenceBuffer } from '../core/sentence-buffer.js';
 import { AsrEngine } from './asr-engine.js';
 
 const asrEngine = new AsrEngine();
 const dedup = new TranscriptDeduplicator({ windowSize: 20 });
+const sentenceBuffer = new SentenceBuffer({ pauseFlushMs: 1500, maxChars: 130 });
 
 let activeConfig = normalizeConfig(DEFAULT_CONFIG);
 let vad = new VadSegmenter({
@@ -20,8 +22,11 @@ let workletNode = null;
 let muteGain = null;
 let capturing = false;
 let modelReady = false;
+let mediaPaused = false;
 let currentTabId = null;
 let lastRmsEmitAt = 0;
+let sentenceFlushTimer = null;
+let lastAsrMeta = { deviceUsed: '', modelId: '', asrMs: 0 };
 
 function sendStatus(payload) {
   chrome.runtime
@@ -56,16 +61,39 @@ async function processAudioSegment(float32Audio) {
     const dedupRes = dedup.accept(asrRes.text);
     if (!dedupRes) return;
 
-    sendTranscript({
-      tabId: currentTabId,
-      original: dedupRes.text,
-      isRevision: dedupRes.isRevision,
-      previousText: dedupRes.previousText,
+    lastAsrMeta = {
       deviceUsed: asrRes.deviceUsed,
       modelId: asrRes.modelId,
-      asrMs: asrRes.durationMs,
-      ts: Date.now()
-    });
+      asrMs: asrRes.durationMs
+    };
+
+    if (activeConfig.sentenceMode === 'realtime') {
+      sendTranscript({
+        tabId: currentTabId,
+        original: dedupRes.text,
+        isRevision: dedupRes.isRevision,
+        previousText: dedupRes.previousText,
+        deviceUsed: asrRes.deviceUsed,
+        modelId: asrRes.modelId,
+        asrMs: asrRes.durationMs,
+        ts: Date.now()
+      });
+      return;
+    }
+
+    const sentences = sentenceBuffer.push(dedupRes.text, Date.now());
+    for (const sentence of sentences) {
+      sendTranscript({
+        tabId: currentTabId,
+        original: sentence,
+        isRevision: false,
+        previousText: null,
+        deviceUsed: asrRes.deviceUsed,
+        modelId: asrRes.modelId,
+        asrMs: asrRes.durationMs,
+        ts: Date.now()
+      });
+    }
   } catch (err) {
     sendStatus({
       state: 'error',
@@ -74,8 +102,30 @@ async function processAudioSegment(float32Audio) {
   }
 }
 
+function flushBufferedSentences(forceAll = false) {
+  if (!currentTabId) return;
+  const items = forceAll ? sentenceBuffer.flushAll() : sentenceBuffer.flushIfIdle(Date.now());
+  for (const sentence of items) {
+    sendTranscript({
+      tabId: currentTabId,
+      original: sentence,
+      isRevision: false,
+      previousText: null,
+      deviceUsed: lastAsrMeta.deviceUsed || asrEngine.loadedDevice || activeConfig.devicePreference,
+      modelId: lastAsrMeta.modelId || activeConfig.modelId,
+      asrMs: lastAsrMeta.asrMs || 0,
+      ts: Date.now()
+    });
+  }
+}
+
 async function stopCapture() {
   capturing = false;
+  mediaPaused = false;
+  if (sentenceFlushTimer) {
+    clearInterval(sentenceFlushTimer);
+    sentenceFlushTimer = null;
+  }
   const shouldFlush = modelReady;
   modelReady = false;
 
@@ -87,6 +137,7 @@ async function stopCapture() {
         await processAudioSegment(remainder);
         modelReady = false;
       }
+      flushBufferedSentences(true);
     } catch {
       // ignore flush error
     }
@@ -128,6 +179,8 @@ async function stopCapture() {
 
   vad.reset();
   dedup.reset();
+  sentenceBuffer.reset();
+  lastAsrMeta = { deviceUsed: '', modelId: '', asrMs: 0 };
   currentTabId = null;
   sendStatus({ state: 'idle', message: '监听已停止', rms: 0 });
 }
@@ -168,7 +221,7 @@ async function startCapture({ streamId, tabId, config }) {
     muteGain.gain.value = 0;
 
     workletNode.port.onmessage = (ev) => {
-      if (!capturing) return;
+      if (!capturing || mediaPaused) return;
       const chunk = ev.data;
       const res = vad.push(chunk);
 
@@ -195,6 +248,13 @@ async function startCapture({ streamId, tabId, config }) {
     workletNode.connect(muteGain);
     muteGain.connect(audioCtx.destination);
     capturing = true;
+    mediaPaused = false;
+    sentenceBuffer.reset();
+    sentenceFlushTimer = setInterval(() => {
+      if (capturing && modelReady && activeConfig.sentenceMode !== 'realtime') {
+        flushBufferedSentences(false);
+      }
+    }, 400);
 
     sendStatus({ state: 'loading_model', message: '已接通音频，正在加载本地 WebGPU 语音模型…' });
     const loadInfo = await asrEngine.ensureLoaded(
@@ -306,6 +366,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         silenceMs: activeConfig.silenceMs,
         maxSegmentMs: activeConfig.maxSegmentMs
       });
+      sendResponse({ ok: true });
+    } else if (msg.type === 'OFFSCREEN_SET_PAUSED') {
+      const nextPaused = Boolean(msg.payload?.paused);
+      if (nextPaused && !mediaPaused) {
+        flushBufferedSentences(true);
+        vad.reset();
+      }
+      mediaPaused = nextPaused;
+      sendResponse({ ok: true, paused: mediaPaused });
+    } else if (msg.type === 'OFFSCREEN_DISPOSE_MODEL') {
+      await asrEngine.dispose();
       sendResponse({ ok: true });
     } else if (msg.type === 'OFFSCREEN_TEST_ASR') {
       const result = await runAsrTest(msg.payload || {});
