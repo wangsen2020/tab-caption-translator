@@ -25,7 +25,7 @@
         <div class="meter-track"><div id="rms-fill" class="meter-fill"></div></div>
         <span id="device-tag" class="device-tag">WEBGPU</span>
       </div>
-      <div id="status-text" class="info-box">点击「开启本页实时字幕」自动捕获当前标签页声音并本地识别。</div>
+      <div id="status-text" class="info-box status-line">点击「开启本页实时字幕」自动捕获当前标签页声音并本地识别。</div>
     </section>
 
     <section class="card">
@@ -36,8 +36,8 @@
       <div class="row">
         <label class="lbl" for="sel-device">推理后端</label>
         <select id="sel-device" class="sel flex-grow">
-          <option value="webgpu">WebGPU 加速</option>
-          <option value="wasm">CPU WASM</option>
+          <option value="webgpu">WebGPU</option>
+          <option value="wasm">CPU (WASM)</option>
         </select>
         <label class="lbl" for="sel-mode">字幕显示</label>
         <select id="sel-mode" class="sel flex-grow">
@@ -74,7 +74,7 @@
         </button>
         <button id="btn-clear-cache" class="btn" type="button">清空缓存</button>
       </div>
-      <div id="cache-stats" class="info-box">本地翻译缓存：0 条 · 命中 0 次</div>
+      <div id="cache-stats" class="info-box status-line">本地翻译缓存：0 条 · 命中 0 次</div>
       <div id="test-result" class="info-box hidden"></div>
     </section>
   </div>

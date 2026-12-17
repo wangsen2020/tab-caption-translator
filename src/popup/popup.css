@@ -237,6 +237,16 @@ body {
   word-break: break-word;
 }
 
+.info-box.status-line {
+  height: 30px;
+  line-height: 28px;
+  padding: 0 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: normal;
+}
+
 .row + .info-box {
   margin-top: 20px;
 }
