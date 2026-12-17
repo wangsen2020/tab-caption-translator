@@ -1,8 +1,19 @@
+import {
+  BADGE_SIZE,
+  DEFAULT_BOX_HEIGHT,
+  MIN_BOX_HEIGHT,
+  clampOverlayHeight,
+  computeVerticalResize,
+  computeVideoBadgeRect,
+  isEligibleVideoRect
+} from '../core/overlay-layout.js';
+
 (() => {
   if (globalThis.__TCT_OVERLAY_INSTALLED__) return;
   globalThis.__TCT_OVERLAY_INSTALLED__ = true;
 
   const POS_KEY = 'tct_overlay_pos_v1';
+  const HEIGHT_KEY = 'tct_overlay_height_v1';
   const HOST_ID = 'tct-overlay-host';
 
   const existing = document.getElementById(HOST_ID);
@@ -16,13 +27,64 @@
   const style = document.createElement('style');
   style.textContent = `
     * { box-sizing: border-box; }
+    .tct-video-badges {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+    }
+    .tct-video-badge {
+      position: fixed;
+      width: ${BADGE_SIZE}px;
+      height: ${BADGE_SIZE}px;
+      padding: 0;
+      margin: 0;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      background: rgba(15, 23, 42, 0.68);
+      color: #f8fafc;
+      pointer-events: auto;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      backdrop-filter: blur(6px);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, opacity 0.16s ease;
+      opacity: 0.84;
+    }
+    .tct-video-badge:hover {
+      opacity: 1;
+      background: rgba(15, 23, 42, 0.9);
+      border-color: rgba(56, 189, 248, 0.85);
+      transform: scale(1.05);
+    }
+    .tct-video-badge.is-active {
+      opacity: 1;
+      background: rgba(16, 185, 129, 0.88);
+      border-color: rgba(167, 243, 208, 0.95);
+      color: #ffffff;
+    }
+    .tct-video-badge.is-pending {
+      opacity: 1;
+      background: rgba(245, 158, 11, 0.88);
+      border-color: rgba(253, 230, 138, 0.95);
+      color: #ffffff;
+    }
+    .tct-video-badge svg {
+      width: 17px;
+      height: 17px;
+      display: block;
+      pointer-events: none;
+    }
     .tct-box {
       position: fixed;
       left: 50%;
       bottom: 64px;
       transform: translateX(-50%);
       width: min(760px, 88vw);
-      max-height: 40vh;
+      height: ${DEFAULT_BOX_HEIGHT}px;
+      min-height: ${MIN_BOX_HEIGHT}px;
+      max-height: 75vh;
       padding: 10px 42px 10px 14px;
       border-radius: 12px;
       background: rgba(12, 18, 30, var(--tct-bg-opacity, 0.58));
@@ -33,7 +95,9 @@
       pointer-events: auto;
       cursor: move;
       user-select: none;
-      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
       transition: opacity 0.2s ease, background-color 0.2s ease;
     }
     .tct-box.is-locked {
@@ -45,10 +109,46 @@
     .tct-box.is-hidden {
       display: none !important;
     }
+    .tct-resize-top,
+    .tct-resize-bottom {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      height: 7px;
+      cursor: ns-resize;
+      z-index: 4;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tct-resize-top { top: 0; }
+    .tct-resize-bottom { bottom: 0; }
+    .tct-resize-top::after,
+    .tct-resize-bottom::after {
+      content: '';
+      width: 44px;
+      height: 2px;
+      border-radius: 2px;
+      background: rgba(148, 163, 184, 0.65);
+      opacity: 0;
+      transition: opacity 0.15s ease, background-color 0.15s ease;
+    }
+    .tct-resize-top:hover::after,
+    .tct-resize-bottom:hover::after,
+    .tct-resize-top.is-resizing::after,
+    .tct-resize-bottom.is-resizing::after {
+      opacity: 1;
+      background: rgba(56, 189, 248, 0.9);
+    }
+    .tct-box.is-locked .tct-resize-top,
+    .tct-box.is-locked .tct-resize-bottom {
+      display: none;
+    }
     .tct-controls {
       position: absolute;
       top: 8px;
       right: 8px;
+      z-index: 5;
       display: flex;
       align-items: center;
       opacity: 0;
@@ -81,7 +181,9 @@
       border-color: rgba(56, 189, 248, 0.7);
     }
     .tct-status {
+      flex-shrink: 0;
       font-size: 12px;
+      line-height: 1.3;
       color: #7dd3fc;
       margin-bottom: 4px;
       display: flex;
@@ -90,6 +192,13 @@
     }
     .tct-status.is-empty {
       display: none;
+    }
+    .tct-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
     }
     .tct-lines {
       display: flex;
@@ -143,8 +252,19 @@
     }
   `;
 
+  const badgesLayer = document.createElement('div');
+  badgesLayer.className = 'tct-video-badges';
+
   const box = document.createElement('div');
-  box.className = 'tct-box';
+  box.className = 'tct-box is-hidden';
+
+  const resizeTop = document.createElement('div');
+  resizeTop.className = 'tct-resize-top';
+  resizeTop.title = '上下拖动调整字幕高度';
+
+  const resizeBottom = document.createElement('div');
+  resizeBottom.className = 'tct-resize-bottom';
+  resizeBottom.title = '上下拖动调整字幕高度';
 
   const controls = document.createElement('div');
   controls.className = 'tct-controls';
@@ -173,6 +293,9 @@
   statusBar.className = 'tct-status';
   statusBar.textContent = 'WebGPU 实时字幕就绪';
 
+  const scrollEl = document.createElement('div');
+  scrollEl.className = 'tct-scroll';
+
   const linesEl = document.createElement('div');
   linesEl.className = 'tct-lines mode-bilingual';
 
@@ -182,37 +305,181 @@
     '<div class="tct-orig">Listening to tab audio via local WebGPU ASR…</div>' +
     '<div class="tct-trans">正在监听当前网页音频（本地 WebGPU 识别中），播放视频语音即出字幕</div>';
   linesEl.appendChild(placeholder);
+  scrollEl.appendChild(linesEl);
 
-  box.append(controls, statusBar, linesEl);
+  box.append(resizeTop, resizeBottom, controls, statusBar, scrollEl);
 
   const unlockPill = document.createElement('button');
   unlockPill.className = 'tct-unlock-pill';
   unlockPill.type = 'button';
   unlockPill.textContent = '解锁字幕';
 
-  shadow.append(style, box, unlockPill);
+  shadow.append(style, badgesLayer, box, unlockPill);
 
   function mountToFullscreenSafeRoot() {
     const parent = document.fullscreenElement || document.documentElement || document.body;
     if (parent && host.parentElement !== parent) {
       parent.appendChild(host);
     }
+    scheduleSyncBadges();
   }
-  mountToFullscreenSafeRoot();
-  document.addEventListener('fullscreenchange', mountToFullscreenSafeRoot);
 
   let currentConfig = {
     displayMode: 'bilingual',
     fontSize: 18,
     bgOpacity: 0.58,
     locked: false,
-    maxLines: 6
+    maxLines: 20
   };
   const items = []; // [{ original, translated, meta }]
+  let badgeCapturing = false;
+  let badgePendingAuth = false;
+
+  // Video top-right badge manager (X, LinkedIn, Facebook, and injected pages)
+  const badgeMap = new Map();
+  let badgeSyncScheduled = false;
+
+  const BADGE_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+    '<rect x="2" y="4" width="20" height="16" rx="3"></rect>' +
+    '<path d="M6 12h4"></path><path d="M14 12h4"></path>' +
+    '<path d="M6 16h7"></path><path d="M16 16h2"></path>' +
+    '</svg>';
+
+  function applyBadgeVisual(btn) {
+    btn.classList.toggle('is-active', badgeCapturing);
+    btn.classList.toggle('is-pending', !badgeCapturing && badgePendingAuth);
+    if (badgeCapturing) {
+      btn.title = '实时翻译字幕监听中（点击停止）';
+    } else if (badgePendingAuth) {
+      btn.title = '首次监听需授权：请点击浏览器右上角插件图标或按 Alt+Shift+T';
+    } else {
+      btn.title = '开启实时翻译字幕';
+    }
+  }
+
+  function updateBadgesAppearance() {
+    for (const btn of badgeMap.values()) {
+      applyBadgeVisual(btn);
+    }
+  }
+
+  function createBadgeButton() {
+    const btn = document.createElement('button');
+    btn.className = 'tct-video-badge';
+    btn.type = 'button';
+    btn.innerHTML = BADGE_SVG;
+    applyBadgeVisual(btn);
+
+    const stopOnly = (e) => {
+      e.stopPropagation();
+    };
+    btn.addEventListener('pointerdown', stopOnly);
+    btn.addEventListener('mousedown', stopOnly);
+
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      chrome.runtime.sendMessage({ type: 'BG_VIDEO_ICON_TOGGLE' }, (res) => {
+        if (chrome.runtime.lastError) return;
+        if (!res) return;
+        if (!res.ok && res.code === 'NEEDS_ACTIVE_TAB') {
+          badgeCapturing = false;
+          badgePendingAuth = true;
+          box.classList.remove('is-hidden');
+          statusBar.classList.remove('is-empty');
+          statusBar.textContent = res.error || '首次监听此页需授权：请点右上角插件图标或按 Alt+Shift+T';
+          updateBadgesAppearance();
+        } else if (res.ok) {
+          badgePendingAuth = false;
+          badgeCapturing = Boolean(res.state?.capturing);
+          if (res.action === 'stopped') {
+            statusBar.classList.remove('is-empty');
+            statusBar.textContent = '已停止监听';
+          }
+          updateBadgesAppearance();
+        } else if (res.error) {
+          box.classList.remove('is-hidden');
+          statusBar.classList.remove('is-empty');
+          statusBar.textContent = `异常: ${res.error}`;
+        }
+      });
+    });
+
+    return btn;
+  }
+
+  function isVideoVisibleStyle(video) {
+    if (!video || !video.isConnected) return false;
+    const cs = getComputedStyle(video);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') {
+      return false;
+    }
+    return true;
+  }
+
+  function syncVideoBadges() {
+    badgeSyncScheduled = false;
+    const videos = Array.from(document.querySelectorAll('video'));
+    const seen = new Set();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    for (const video of videos) {
+      if (!isVideoVisibleStyle(video)) continue;
+      const rect = video.getBoundingClientRect();
+      if (!isEligibleVideoRect(rect, vw, vh)) continue;
+
+      seen.add(video);
+      let btn = badgeMap.get(video);
+      if (!btn) {
+        btn = createBadgeButton();
+        badgeMap.set(video, btn);
+        badgesLayer.appendChild(btn);
+      }
+      const pos = computeVideoBadgeRect(rect, vw, vh);
+      btn.style.left = `${pos.left}px`;
+      btn.style.top = `${pos.top}px`;
+    }
+
+    for (const [video, btn] of badgeMap.entries()) {
+      if (!seen.has(video)) {
+        btn.remove();
+        badgeMap.delete(video);
+      }
+    }
+  }
+
+  function scheduleSyncBadges() {
+    if (badgeSyncScheduled) return;
+    badgeSyncScheduled = true;
+    requestAnimationFrame(syncVideoBadges);
+  }
+
+  mountToFullscreenSafeRoot();
+  document.addEventListener('fullscreenchange', mountToFullscreenSafeRoot);
+  document.addEventListener('scroll', scheduleSyncBadges, { capture: true, passive: true });
+  window.addEventListener('resize', scheduleSyncBadges, { passive: true });
+
+  const domObserver = new MutationObserver(() => {
+    scheduleSyncBadges();
+  });
+  if (document.documentElement) {
+    domObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  setInterval(syncVideoBadges, 1000);
+  syncVideoBadges();
+
+  chrome.runtime?.sendMessage?.({ type: 'BG_GET_TAB_STATUS' }, (res) => {
+    if (chrome.runtime.lastError || !res?.ok) return;
+    badgeCapturing = Boolean(res.capturing);
+    updateBadgesAppearance();
+  });
 
   function applyConfig(cfg) {
     if (!cfg) return;
-    currentConfig = { ...currentConfig, ...cfg };
+    currentConfig = { ...currentConfig, ...cfg, maxLines: Math.max(currentConfig.maxLines || 20, cfg.maxLines || 20) };
     box.style.setProperty('--tct-font-size', `${currentConfig.fontSize || 18}px`);
     box.style.setProperty('--tct-bg-opacity', String(currentConfig.bgOpacity ?? 0.58));
     linesEl.className = `tct-lines mode-${currentConfig.displayMode || 'bilingual'}`;
@@ -230,10 +497,13 @@
     clearLines();
     box.classList.add('is-hidden');
     unlockPill.classList.remove('is-visible');
+    badgeCapturing = false;
+    badgePendingAuth = false;
+    updateBadgesAppearance();
   }
 
   function trimItems() {
-    const cap = currentConfig.maxLines || 6;
+    const cap = currentConfig.maxLines || 20;
     while (items.length > cap) {
       items.shift();
     }
@@ -259,26 +529,40 @@
       row.append(orig, trans);
       linesEl.appendChild(row);
     }
-    box.scrollTop = box.scrollHeight;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
   }
 
   function applyStatus(st) {
     if (!st) return;
     if (st.state === 'loading_model' && st.progress) {
+      badgeCapturing = true;
+      badgePendingAuth = false;
+      box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `加载 ${st.progress.device?.toUpperCase() || 'WebGPU'} 模型：${st.progress.percent || 0}%`;
+    } else if (st.state === 'loading_model') {
+      badgeCapturing = true;
+      badgePendingAuth = false;
+      box.classList.remove('is-hidden');
+      statusBar.classList.remove('is-empty');
+      statusBar.textContent = st.message || '正在加载 WebGPU 模型…';
     } else if (st.state === 'listening') {
+      badgeCapturing = true;
+      badgePendingAuth = false;
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `本地 ${String(st.deviceUsed || 'webgpu').toUpperCase()} 识别中`;
     } else if (st.state === 'error') {
+      badgeCapturing = false;
       box.classList.remove('is-hidden');
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `异常: ${st.message || ''}`;
     } else if (st.state === 'idle') {
+      badgeCapturing = false;
       statusBar.classList.remove('is-empty');
       statusBar.textContent = st.message || '已停止监听';
     }
+    updateBadgesAppearance();
   }
 
   function addCaption(cap) {
@@ -296,8 +580,8 @@
     trimItems();
   }
 
-  // Dragging with persistent coordinates
-  chrome.storage?.local.get(POS_KEY, (obj) => {
+  // Restore persisted coordinates and vertical height
+  chrome.storage?.local.get([POS_KEY, HEIGHT_KEY], (obj) => {
     const pos = obj?.[POS_KEY];
     if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
       box.style.left = `${pos.left}px`;
@@ -305,11 +589,41 @@
       box.style.bottom = 'auto';
       box.style.transform = 'none';
     }
+    const savedHeight = obj?.[HEIGHT_KEY];
+    if (Number.isFinite(savedHeight)) {
+      box.style.height = `${clampOverlayHeight(savedHeight, window.innerHeight)}px`;
+    }
   });
 
+  // Dragging to move & vertical-only border resizing (width stays fixed)
   let dragState = null;
+  let resizeState = null;
+
+  function startResize(edge, e) {
+    if (currentConfig.locked || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = box.getBoundingClientRect();
+    box.style.left = `${rect.left}px`;
+    box.style.top = `${rect.top}px`;
+    box.style.bottom = 'auto';
+    box.style.transform = 'none';
+    resizeState = {
+      edge,
+      startY: e.clientY,
+      origTop: rect.top,
+      origHeight: rect.height
+    };
+    (edge === 'top' ? resizeTop : resizeBottom).classList.add('is-resizing');
+  }
+
+  resizeTop.addEventListener('mousedown', (e) => startResize('top', e));
+  resizeBottom.addEventListener('mousedown', (e) => startResize('bottom', e));
+
   box.addEventListener('mousedown', (e) => {
-    if (currentConfig.locked || e.button !== 0 || e.composedPath().some((el) => el === controls)) return;
+    if (currentConfig.locked || e.button !== 0) return;
+    const path = e.composedPath();
+    if (path.some((el) => el === controls || el === resizeTop || el === resizeBottom)) return;
     const rect = box.getBoundingClientRect();
     box.style.left = `${rect.left}px`;
     box.style.top = `${rect.top}px`;
@@ -324,6 +638,21 @@
   });
 
   window.addEventListener('mousemove', (e) => {
+    if (resizeState) {
+      const next = computeVerticalResize({
+        edge: resizeState.edge,
+        origTop: resizeState.origTop,
+        origHeight: resizeState.origHeight,
+        deltaY: e.clientY - resizeState.startY,
+        viewportHeight: window.innerHeight
+      });
+      box.style.height = `${next.height}px`;
+      if (resizeState.edge === 'top') {
+        box.style.top = `${next.top}px`;
+      }
+      scrollEl.scrollTop = scrollEl.scrollHeight;
+      return;
+    }
     if (!dragState) return;
     const left = Math.max(8, Math.min(window.innerWidth - box.offsetWidth - 8, dragState.origLeft + (e.clientX - dragState.startX)));
     const top = Math.max(8, Math.min(window.innerHeight - box.offsetHeight - 8, dragState.origTop + (e.clientY - dragState.startY)));
@@ -332,6 +661,19 @@
   });
 
   window.addEventListener('mouseup', () => {
+    if (resizeState) {
+      const rect = box.getBoundingClientRect();
+      const wasTop = resizeState.edge === 'top';
+      resizeTop.classList.remove('is-resizing');
+      resizeBottom.classList.remove('is-resizing');
+      resizeState = null;
+      const toSave = { [HEIGHT_KEY]: Math.round(rect.height) };
+      if (wasTop) {
+        toSave[POS_KEY] = { left: Math.round(rect.left), top: Math.round(rect.top) };
+      }
+      chrome.storage?.local.set(toSave);
+      return;
+    }
     if (!dragState) return;
     const rect = box.getBoundingClientRect();
     dragState = null;
@@ -369,9 +711,12 @@
       if (msg.reset) {
         clearLines();
       }
+      badgePendingAuth = false;
+      badgeCapturing = Boolean(msg.state?.capturing);
       box.classList.remove('is-hidden');
       applyConfig(msg.config);
       applyStatus(msg.state);
+      updateBadgesAppearance();
     } else if (msg.type === 'TCT_CLEAR') {
       clearLines();
     } else if (msg.type === 'TCT_HIDE_AND_CLEAR') {
