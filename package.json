@@ -1,0 +1,33 @@
+{
+  "name": "tab-caption-translator",
+  "version": "0.1.0",
+  "description": "Chrome MV3 extension that captures live tab audio and runs local WebGPU speech recognition (Moonshine/Whisper via Transformers.js) with real-time translation overlay.",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wangsen2020/tab-caption-translator.git"
+  },
+  "keywords": [
+    "chrome-extension",
+    "mv3",
+    "webgpu",
+    "speech-recognition",
+    "moonshine",
+    "whisper",
+    "transformers-js",
+    "tabCapture",
+    "subtitle-translator"
+  ],
+  "author": "wangsen2020",
+  "license": "MIT",
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}
