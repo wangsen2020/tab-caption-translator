@@ -62,6 +62,12 @@ for (const [srcRel, dstRel] of staticCopies) {
   fs.copyFileSync(path.join(root, srcRel), path.join(distDir, dstRel));
 }
 
+// Copy _locales catalogs for Chrome Web Store localization
+const localesSrc = path.join(root, '_locales');
+if (fs.existsSync(localesSrc)) {
+  fs.cpSync(localesSrc, path.join(distDir, '_locales'), { recursive: true });
+}
+
 // Copy all required ONNX Runtime Web WASM & JS factory files locally (MV3 CSP compliant)
 const ortSources = [
   path.join(root, 'node_modules', 'onnxruntime-web', 'dist'),

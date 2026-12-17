@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Tab Caption Translator (WebGPU)",
-  "version": "0.3.1",
-  "description": "Capture live Chrome tab audio, run local WebGPU speech recognition (Moonshine / Whisper), and overlay translated desktop-lyric subtitles.",
+  "name": "__MSG_extName__",
+  "version": "0.4.0",
+  "default_locale": "en",
+  "description": "__MSG_extDesc__",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -36,7 +37,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Tab Caption Translator (WebGPU)",
+    "default_title": "__MSG_extName__",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -76,7 +77,7 @@
       "suggested_key": {
         "default": "Alt+Shift+T"
       },
-      "description": "开启/停止当前网页实时字幕监听"
+      "description": "__MSG_cmdToggleCapture__"
     }
   }
 }
