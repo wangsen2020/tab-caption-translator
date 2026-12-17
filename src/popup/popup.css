@@ -159,7 +159,7 @@ body {
   color: #f8fafc;
   font-size: 12px;
   outline: none;
-  min-width: 96px;
+  min-width: 72px;
 }
 
 .sel:focus,
@@ -168,12 +168,12 @@ body {
 }
 
 .flex-grow {
-  flex: 1 1 110px;
-  min-width: 90px;
+  flex: 1 1 80px;
+  min-width: 72px;
 }
 
 .rng {
-  width: 66px;
+  width: 56px;
   height: 30px;
   margin-top: 0;
   margin-left: 0;

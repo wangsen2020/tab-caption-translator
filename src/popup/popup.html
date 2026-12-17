@@ -34,16 +34,38 @@
         <select id="sel-model" class="sel flex-grow"></select>
       </div>
       <div class="row">
-        <label class="lbl" for="sel-device">推理后端</label>
+        <label class="lbl" for="sel-source-lang">源语言</label>
+        <select id="sel-source-lang" class="sel flex-grow"></select>
+        <label class="lbl" for="sel-sentence-mode">断句</label>
+        <select id="sel-sentence-mode" class="sel flex-grow">
+          <option value="sentence">整句合并</option>
+          <option value="realtime">实时逐段</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="lbl" for="sel-device">后端</label>
         <select id="sel-device" class="sel flex-grow">
           <option value="webgpu">WebGPU</option>
           <option value="wasm">CPU (WASM)</option>
         </select>
-        <label class="lbl" for="sel-mode">字幕显示</label>
+        <label class="lbl" for="sel-mode">显示</label>
         <select id="sel-mode" class="sel flex-grow">
           <option value="bilingual">上原下译双语</option>
           <option value="translated">仅中文译文</option>
-          <option value="original">仅英文原文</option>
+          <option value="original">仅原文</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="lbl" for="sel-native-mode">字幕源</label>
+        <select id="sel-native-mode" class="sel flex-grow">
+          <option value="native">原生字幕优先</option>
+          <option value="asr">仅本地WebGPU</option>
+        </select>
+        <label class="lbl" for="sel-autofade">淡出</label>
+        <select id="sel-autofade" class="sel flex-grow">
+          <option value="6">6秒无声淡出</option>
+          <option value="10">10秒无声淡出</option>
+          <option value="0">始终显示</option>
         </select>
       </div>
       <div class="row">
@@ -56,9 +78,12 @@
         </select>
       </div>
       <div class="row">
-        <label class="lbl" for="rng-font">字幕字号</label>
+        <label class="lbl" for="rng-font">字号</label>
         <input id="rng-font" class="rng flex-grow" type="range" min="13" max="36" step="1" />
         <span id="val-font" class="val">18px</span>
+        <label class="lbl" for="rng-opacity">底透</label>
+        <input id="rng-opacity" class="rng flex-grow" type="range" min="0" max="90" step="5" />
+        <span id="val-opacity" class="val">58%</span>
       </div>
       <div id="ollama-row" class="row hidden">
         <label class="lbl" for="inp-ollama-model">模型</label>
