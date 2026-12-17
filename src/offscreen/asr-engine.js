@@ -22,6 +22,21 @@ export function configureTransformersEnv() {
   if (env.backends?.onnx?.webgpu) {
     delete env.backends.onnx.webgpu.powerPreference;
   }
+  // Windows Chromium logs crbug.com/369219127 whenever ORT's internal binding forwards powerPreference
+  if (typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent || '') && navigator.gpu?.requestAdapter) {
+    const origRequestAdapter = navigator.gpu.requestAdapter.bind(navigator.gpu);
+    if (!navigator.gpu.__tctWrapped) {
+      navigator.gpu.requestAdapter = (options) => {
+        if (options && typeof options === 'object' && 'powerPreference' in options) {
+          const rest = { ...options };
+          delete rest.powerPreference;
+          return Object.keys(rest).length > 0 ? origRequestAdapter(rest) : origRequestAdapter();
+        }
+        return origRequestAdapter(options);
+      };
+      navigator.gpu.__tctWrapped = true;
+    }
+  }
 }
 
 export async function probeWebGpuAdapter() {
