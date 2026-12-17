@@ -1,8 +1,17 @@
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
+import { ChromeStorageCacheStore, TranslationService } from '../core/translator.js';
 
 const CONFIG_STORAGE_KEY = 'tct_config_v1';
 const OFFSCREEN_PATH = 'offscreen.html';
 
+const cacheStore = new ChromeStorageCacheStore({
+  storageArea: chrome.storage.local,
+  maxSize: 2000,
+  flushDelayMs: 500
+});
+const translator = new TranslationService({ cacheStore });
+
+let cacheLoadPromise = cacheStore.load();
 let cachedConfig = null;
 let creatingOffscreen = null;
 let runtimeState = {
@@ -16,6 +25,10 @@ let runtimeState = {
   speaking: false,
   progress: null
 };
+
+async function ensureCacheLoaded() {
+  await cacheLoadPromise;
+}
 
 async function getConfig() {
   if (cachedConfig) return cachedConfig;
@@ -91,17 +104,66 @@ async function ensureContentOverlay(tabId, config) {
         files: ['content-overlay.js']
       });
     }
-    await chrome.tabs.sendMessage(tabId, {
-      type: 'TCT_INIT',
-      config,
-      state: runtimeState
-    }).catch(() => {});
+    await chrome.tabs
+      .sendMessage(tabId, {
+        type: 'TCT_INIT',
+        config,
+        state: runtimeState
+      })
+      .catch(() => {});
   } catch {
     // Restricted pages like chrome:// cannot be injected
   }
 }
 
-async function startTabCapture(tabId) {
+async function handleOffscreenTranscript(msgPayload) {
+  await ensureCacheLoaded();
+  const cfg = await getConfig();
+  const original = String(msgPayload?.original || '').trim();
+  if (!original) return;
+
+  let translated = '';
+  let providerUsed = 'none';
+  let cached = false;
+  let translateMs = 0;
+
+  if (cfg.displayMode !== 'original') {
+    const t0 = Date.now();
+    try {
+      const tr = await translator.translate(original, cfg);
+      translated = tr.text;
+      providerUsed = tr.providerUsed;
+      cached = tr.cached;
+      translateMs = Date.now() - t0;
+    } catch (err) {
+      translated = `[翻译失败: ${err?.message || err}]`;
+      providerUsed = 'error';
+    }
+  }
+
+  const caption = {
+    tabId: msgPayload.tabId || runtimeState.activeTabId,
+    original,
+    translated,
+    isRevision: Boolean(msgPayload.isRevision),
+    previousText: msgPayload.previousText || null,
+    deviceUsed: msgPayload.deviceUsed || '',
+    modelId: msgPayload.modelId || cfg.modelId,
+    asrMs: msgPayload.asrMs || 0,
+    translateMs,
+    providerUsed,
+    cached,
+    ts: Date.now()
+  };
+
+  if (caption.tabId !== null) {
+    chrome.tabs.sendMessage(caption.tabId, { type: 'TCT_CAPTION', caption }).catch(() => {});
+  }
+  chrome.runtime.sendMessage({ target: 'popup', type: 'POPUP_CAPTION', caption }).catch(() => {});
+}
+
+async function startTabCapture(tabId, preAcquiredStreamId = '') {
+  await ensureCacheLoaded();
   const cfg = await getConfig();
   let targetTabId = tabId;
   if (!targetTabId) {
@@ -113,27 +175,31 @@ async function startTabCapture(tabId) {
     targetTabId = tab.id;
   }
 
+  // Warm offscreen BEFORE requesting streamId so streamId is consumed immediately (<50ms)
+  await ensureOffscreenDocument();
+  await ensureContentOverlay(targetTabId, cfg);
+
+  const streamId =
+    preAcquiredStreamId ||
+    (await new Promise((resolve, reject) => {
+      chrome.tabCapture.getMediaStreamId({ targetTabId }, (id) => {
+        if (chrome.runtime.lastError || !id) {
+          reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
+        } else {
+          resolve(id);
+        }
+      });
+    }));
+
   runtimeState = {
     ...runtimeState,
     capturing: true,
     activeTabId: targetTabId,
     state: 'loading_model',
-    message: '正在请求标签页音频权限并初始化模型…',
+    message: '正在接通标签页音频并加载模型…',
     modelId: cfg.modelId
   };
   broadcastRuntime();
-
-  await ensureContentOverlay(targetTabId, cfg);
-
-  const streamId = await new Promise((resolve, reject) => {
-    chrome.tabCapture.getMediaStreamId({ targetTabId }, (id) => {
-      if (chrome.runtime.lastError || !id) {
-        reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
-      } else {
-        resolve(id);
-      }
-    });
-  });
 
   const res = await sendToOffscreen('OFFSCREEN_START_CAPTURE', {
     streamId,
@@ -167,6 +233,8 @@ async function stopTabCapture() {
   } catch {
     // ignore
   }
+
+  await cacheStore.flushNow();
 
   runtimeState = {
     ...runtimeState,
@@ -214,37 +282,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return false;
     }
 
-    if (msg.type === 'OFFSCREEN_CAPTION') {
-      const cap = msg.payload || {};
-      const tabId = cap.tabId || runtimeState.activeTabId;
-      if (tabId !== null) {
-        chrome.tabs.sendMessage(tabId, { type: 'TCT_CAPTION', caption: cap }).catch(() => {});
-      }
-      chrome.runtime.sendMessage({ target: 'popup', type: 'POPUP_CAPTION', caption: cap }).catch(() => {});
+    if (msg.type === 'OFFSCREEN_TRANSCRIPT') {
+      handleOffscreenTranscript(msg.payload).catch(() => {});
       return false;
     }
   }
 
   (async () => {
+    await ensureCacheLoaded();
     if (msg.type === 'BG_GET_STATE') {
       const cfg = await getConfig();
-      let cacheStats = { size: 0, hits: 0, misses: 0, maxSize: 2000 };
-      try {
-        const contexts = await chrome.runtime.getContexts({
-          contextTypes: ['OFFSCREEN_DOCUMENT'],
-          documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
-        });
-        if (contexts.length > 0) {
-          const r = await sendToOffscreen('OFFSCREEN_GET_CACHE_STATS');
-          cacheStats = r.stats;
-        }
-      } catch {}
-      sendResponse({ ok: true, config: cfg, state: runtimeState, cacheStats });
+      sendResponse({ ok: true, config: cfg, state: runtimeState, cacheStats: translator.getCacheStats() });
     } else if (msg.type === 'BG_UPDATE_CONFIG') {
       const updated = await updateConfig(msg.patch);
       sendResponse({ ok: true, config: updated, state: runtimeState });
+    } else if (msg.type === 'BG_PREPARE_OFFSCREEN') {
+      await ensureOffscreenDocument();
+      sendResponse({ ok: true });
     } else if (msg.type === 'BG_START_CAPTURE') {
-      const st = await startTabCapture(msg.tabId || null);
+      const st = await startTabCapture(msg.tabId || null, msg.streamId || '');
       sendResponse({ ok: true, state: st });
     } else if (msg.type === 'BG_STOP_CAPTURE') {
       const st = await stopTabCapture();
@@ -256,10 +312,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         pcmSamples: msg.pcmSamples,
         config: cfg
       });
-      sendResponse({ ok: true, result: res.result });
+      const t0 = Date.now();
+      const tr = await translator.translate(res.result.original, cfg);
+      const translateMs = Date.now() - t0;
+      await cacheStore.flushNow();
+      sendResponse({
+        ok: true,
+        result: {
+          ...res.result,
+          translated: tr.text,
+          providerUsed: tr.providerUsed,
+          cached: tr.cached,
+          translateMs,
+          cacheStats: translator.getCacheStats()
+        }
+      });
     } else if (msg.type === 'BG_CLEAR_CACHE') {
-      const r = await sendToOffscreen('OFFSCREEN_CLEAR_CACHE');
-      sendResponse({ ok: true, stats: r.stats });
+      const stats = await translator.clearCache();
+      sendResponse({ ok: true, stats });
     } else {
       return false;
     }

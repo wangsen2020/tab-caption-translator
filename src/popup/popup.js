@@ -104,8 +104,42 @@ btnToggleCapture.addEventListener('click', async () => {
   btnToggleCapture.disabled = true;
   capSpinner.classList.remove('hidden');
   try {
-    const type = currentState?.capturing ? 'BG_STOP_CAPTURE' : 'BG_START_CAPTURE';
-    const res = await sendBg(type);
+    if (currentState?.capturing) {
+      const res = await sendBg('BG_STOP_CAPTURE');
+      if (!res?.ok) {
+        statusText.textContent = `停止失败：${res?.error || '未知错误'}`;
+      } else {
+        applyState(res.state);
+      }
+      return;
+    }
+
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || !tab.id) {
+      statusText.textContent = '启动失败：未找到当前活动标签页';
+      return;
+    }
+    if (/^(chrome|edge|about|chrome-extension):/i.test(tab.url || '')) {
+      statusText.textContent = '启动失败：系统内部页面不支持音频采集，请切到视频网页';
+      return;
+    }
+
+    // Prepare offscreen first so streamId is consumed immediately on receipt
+    await sendBg('BG_PREPARE_OFFSCREEN');
+    let streamId = '';
+    if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
+      streamId = await new Promise((resolve, reject) => {
+        chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
+          if (chrome.runtime.lastError || !id) {
+            reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
+          } else {
+            resolve(id);
+          }
+        });
+      });
+    }
+
+    const res = await sendBg('BG_START_CAPTURE', { tabId: tab.id, streamId });
     if (!res?.ok) {
       statusText.textContent = `启动失败：${res?.error || '未知错误'}`;
     } else {

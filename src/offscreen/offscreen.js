@@ -1,16 +1,9 @@
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
 import { VadSegmenter } from '../core/vad-segmenter.js';
 import { TranscriptDeduplicator } from '../core/dedup.js';
-import { ChromeStorageCacheStore, TranslationService } from '../core/translator.js';
 import { AsrEngine } from './asr-engine.js';
 
 const asrEngine = new AsrEngine();
-const cacheStore = new ChromeStorageCacheStore({
-  storageArea: typeof chrome !== 'undefined' && chrome.storage ? chrome.storage.local : null,
-  maxSize: 2000,
-  flushDelayMs: 600
-});
-const translator = new TranslationService({ cacheStore });
 const dedup = new TranscriptDeduplicator({ windowSize: 20 });
 
 let activeConfig = normalizeConfig(DEFAULT_CONFIG);
@@ -26,28 +19,32 @@ let sourceNode = null;
 let workletNode = null;
 let muteGain = null;
 let capturing = false;
+let modelReady = false;
 let currentTabId = null;
 let lastRmsEmitAt = 0;
 
-const cacheReadyPromise = cacheStore.load();
-
 function sendStatus(payload) {
-  chrome.runtime.sendMessage({
-    target: 'background',
-    type: 'OFFSCREEN_STATUS',
-    payload
-  }).catch(() => {});
+  chrome.runtime
+    .sendMessage({
+      target: 'background',
+      type: 'OFFSCREEN_STATUS',
+      payload
+    })
+    .catch(() => {});
 }
 
-function sendCaption(payload) {
-  chrome.runtime.sendMessage({
-    target: 'background',
-    type: 'OFFSCREEN_CAPTION',
-    payload
-  }).catch(() => {});
+function sendTranscript(payload) {
+  chrome.runtime
+    .sendMessage({
+      target: 'background',
+      type: 'OFFSCREEN_TRANSCRIPT',
+      payload
+    })
+    .catch(() => {});
 }
 
 async function processAudioSegment(float32Audio) {
+  if (!modelReady) return;
   try {
     const asrRes = await asrEngine.transcribe(float32Audio, {
       modelId: activeConfig.modelId,
@@ -59,51 +56,40 @@ async function processAudioSegment(float32Audio) {
     const dedupRes = dedup.accept(asrRes.text);
     if (!dedupRes) return;
 
-    let translatedText = '';
-    let providerUsed = 'none';
-    let cached = false;
-    let translateMs = 0;
-
-    if (activeConfig.displayMode !== 'original') {
-      const t0 = performance.now();
-      const trRes = await translator.translate(dedupRes.text, activeConfig);
-      translateMs = Math.round(performance.now() - t0);
-      translatedText = trRes.text;
-      providerUsed = trRes.providerUsed;
-      cached = trRes.cached;
-    }
-
-    sendCaption({
+    sendTranscript({
       tabId: currentTabId,
       original: dedupRes.text,
-      translated: translatedText,
       isRevision: dedupRes.isRevision,
       previousText: dedupRes.previousText,
       deviceUsed: asrRes.deviceUsed,
       modelId: asrRes.modelId,
       asrMs: asrRes.durationMs,
-      translateMs,
-      providerUsed,
-      cached,
       ts: Date.now()
     });
   } catch (err) {
     sendStatus({
       state: 'error',
-      message: err?.message || 'Speech recognition / translation error'
+      message: err?.message || 'Speech recognition error'
     });
   }
 }
 
 async function stopCapture() {
   capturing = false;
-  try {
-    const remainder = vad.flush();
-    if (remainder) {
-      await processAudioSegment(remainder);
+  const shouldFlush = modelReady;
+  modelReady = false;
+
+  if (shouldFlush) {
+    try {
+      const remainder = vad.flush();
+      if (remainder) {
+        modelReady = true;
+        await processAudioSegment(remainder);
+        modelReady = false;
+      }
+    } catch {
+      // ignore flush error
     }
-  } catch {
-    // ignore flush error
   }
 
   if (workletNode) {
@@ -148,7 +134,6 @@ async function stopCapture() {
 
 async function startCapture({ streamId, tabId, config }) {
   await stopCapture();
-  await cacheReadyPromise;
 
   activeConfig = normalizeConfig(config);
   vad = new VadSegmenter({
@@ -158,70 +143,80 @@ async function startCapture({ streamId, tabId, config }) {
   });
   currentTabId = tabId;
 
-  sendStatus({ state: 'loading_model', message: '正在初始化本地 WebGPU 语音模型…' });
-  const loadInfo = await asrEngine.ensureLoaded(
-    activeConfig.modelId,
-    activeConfig.devicePreference,
-    (p) => sendStatus({ state: 'loading_model', progress: p })
-  );
+  try {
+    // CRITICAL: consume chrome.tabCapture streamId IMMEDIATELY before model download/init
+    // so the short-lived streamId token never expires and audio passthrough starts at once.
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        mandatory: {
+          chromeMediaSource: 'tab',
+          chromeMediaSourceId: streamId
+        }
+      },
+      video: false
+    });
 
-  mediaStream = await navigator.mediaDevices.getUserMedia({
-    audio: {
-      mandatory: {
-        chromeMediaSource: 'tab',
-        chromeMediaSourceId: streamId
+    audioCtx = new AudioContext();
+    await audioCtx.audioWorklet.addModule(chrome.runtime.getURL('audio-processor.js'));
+
+    sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+    // Keep tab audio audible to the user with zero interruption
+    sourceNode.connect(audioCtx.destination);
+
+    workletNode = new AudioWorkletNode(audioCtx, 'pcm-capture-processor');
+    muteGain = audioCtx.createGain();
+    muteGain.gain.value = 0;
+
+    workletNode.port.onmessage = (ev) => {
+      if (!capturing) return;
+      const chunk = ev.data;
+      const res = vad.push(chunk);
+
+      const now = performance.now();
+      if (now - lastRmsEmitAt >= 120) {
+        lastRmsEmitAt = now;
+        sendStatus({
+          state: modelReady ? 'listening' : 'loading_model',
+          rms: res.rms,
+          speaking: res.speaking,
+          deviceUsed: asrEngine.loadedDevice || activeConfig.devicePreference,
+          modelId: activeConfig.modelId
+        });
       }
-    },
-    video: false
-  });
 
-  audioCtx = new AudioContext();
-  await audioCtx.audioWorklet.addModule(chrome.runtime.getURL('audio-processor.js'));
+      if (modelReady) {
+        for (const seg of res.segments) {
+          processAudioSegment(seg);
+        }
+      }
+    };
 
-  sourceNode = audioCtx.createMediaStreamSource(mediaStream);
-  // Keep tab audio audible to the user while capturing frames
-  sourceNode.connect(audioCtx.destination);
+    sourceNode.connect(workletNode);
+    workletNode.connect(muteGain);
+    muteGain.connect(audioCtx.destination);
+    capturing = true;
 
-  workletNode = new AudioWorkletNode(audioCtx, 'pcm-capture-processor');
-  muteGain = audioCtx.createGain();
-  muteGain.gain.value = 0;
+    sendStatus({ state: 'loading_model', message: '已接通音频，正在加载本地 WebGPU 语音模型…' });
+    const loadInfo = await asrEngine.ensureLoaded(
+      activeConfig.modelId,
+      activeConfig.devicePreference,
+      (p) => sendStatus({ state: 'loading_model', progress: p })
+    );
+    modelReady = true;
 
-  workletNode.port.onmessage = (ev) => {
-    if (!capturing) return;
-    const chunk = ev.data;
-    const res = vad.push(chunk);
+    sendStatus({
+      state: 'listening',
+      message: `正在监听 (${loadInfo.deviceUsed.toUpperCase()})`,
+      deviceUsed: loadInfo.deviceUsed,
+      modelId: loadInfo.modelId,
+      webgpuInfo: loadInfo.webgpuInfo
+    });
 
-    const now = performance.now();
-    if (now - lastRmsEmitAt >= 120) {
-      lastRmsEmitAt = now;
-      sendStatus({
-        state: 'listening',
-        rms: res.rms,
-        speaking: res.speaking,
-        deviceUsed: loadInfo.deviceUsed,
-        modelId: loadInfo.modelId
-      });
-    }
-
-    for (const seg of res.segments) {
-      processAudioSegment(seg);
-    }
-  };
-
-  sourceNode.connect(workletNode);
-  workletNode.connect(muteGain);
-  muteGain.connect(audioCtx.destination);
-
-  capturing = true;
-  sendStatus({
-    state: 'listening',
-    message: `正在监听 (${loadInfo.deviceUsed.toUpperCase()})`,
-    deviceUsed: loadInfo.deviceUsed,
-    modelId: loadInfo.modelId,
-    webgpuInfo: loadInfo.webgpuInfo
-  });
-
-  return loadInfo;
+    return loadInfo;
+  } catch (err) {
+    await stopCapture();
+    throw err;
+  }
 }
 
 function resampleTo16k(float32, fromRate) {
@@ -241,11 +236,10 @@ function resampleTo16k(float32, fromRate) {
 }
 
 async function runAsrTest({ audioUrl, pcmSamples, config }) {
-  await cacheReadyPromise;
   activeConfig = normalizeConfig(config || activeConfig);
 
   sendStatus({ state: 'loading_model', message: '正在加载本地 WebGPU 模型用于实测…' });
-  const loadInfo = await asrEngine.ensureLoaded(
+  await asrEngine.ensureLoaded(
     activeConfig.modelId,
     activeConfig.devicePreference,
     (p) => sendStatus({ state: 'loading_model', progress: p })
@@ -277,10 +271,6 @@ async function runAsrTest({ audioUrl, pcmSamples, config }) {
     whisperLanguage: activeConfig.whisperLanguage
   });
 
-  const t0 = performance.now();
-  const trRes = await translator.translate(asrRes.text, activeConfig);
-  const translateMs = Math.round(performance.now() - t0);
-
   if (!capturing) {
     sendStatus({
       state: 'idle',
@@ -295,12 +285,7 @@ async function runAsrTest({ audioUrl, pcmSamples, config }) {
     webgpuInfo: asrRes.webgpuInfo,
     modelId: asrRes.modelId,
     original: asrRes.text,
-    translated: trRes.text,
-    providerUsed: trRes.providerUsed,
-    cached: trRes.cached,
-    asrMs: asrRes.durationMs,
-    translateMs,
-    cacheStats: translator.getCacheStats()
+    asrMs: asrRes.durationMs
   };
 }
 
@@ -308,7 +293,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target !== 'offscreen') return false;
 
   (async () => {
-    await cacheReadyPromise;
     if (msg.type === 'OFFSCREEN_START_CAPTURE') {
       const info = await startCapture(msg.payload);
       sendResponse({ ok: true, info });
@@ -326,11 +310,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     } else if (msg.type === 'OFFSCREEN_TEST_ASR') {
       const result = await runAsrTest(msg.payload || {});
       sendResponse({ ok: true, result });
-    } else if (msg.type === 'OFFSCREEN_GET_CACHE_STATS') {
-      sendResponse({ ok: true, stats: translator.getCacheStats() });
-    } else if (msg.type === 'OFFSCREEN_CLEAR_CACHE') {
-      const stats = await translator.clearCache();
-      sendResponse({ ok: true, stats });
+    } else if (msg.type === 'OFFSCREEN_PROBE') {
+      sendResponse({
+        ok: true,
+        capturing,
+        modelReady,
+        loadedModelId: asrEngine.loadedModelId,
+        loadedDevice: asrEngine.loadedDevice
+      });
     } else {
       sendResponse({ ok: false, error: `Unknown offscreen message: ${msg.type}` });
     }

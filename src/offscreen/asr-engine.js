@@ -8,6 +8,7 @@ export function configureTransformersEnv() {
   envConfigured = true;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
+  env.useWasmCache = false;
   if (env.backends?.onnx?.wasm) {
     env.backends.onnx.wasm.numThreads = 1;
     env.backends.onnx.wasm.proxy = false;
@@ -18,6 +19,9 @@ export function configureTransformersEnv() {
       };
     }
   }
+  if (env.backends?.onnx?.webgpu) {
+    delete env.backends.onnx.webgpu.powerPreference;
+  }
 }
 
 export async function probeWebGpuAdapter() {
@@ -25,7 +29,7 @@ export async function probeWebGpuAdapter() {
     return { available: false, reason: 'navigator.gpu unavailable' };
   }
   try {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {
       return { available: false, reason: 'requestAdapter() returned null' };
     }
