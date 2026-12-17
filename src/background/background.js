@@ -14,6 +14,7 @@ const translator = new TranslationService({ cacheStore });
 let cacheLoadPromise = cacheStore.load();
 let cachedConfig = null;
 let creatingOffscreen = null;
+const overlayTabIds = new Set();
 let runtimeState = {
   capturing: false,
   activeTabId: null,
@@ -95,7 +96,7 @@ function broadcastRuntime() {
   }
 }
 
-async function ensureContentOverlay(tabId, config) {
+async function ensureContentOverlay(tabId, config, options = {}) {
   try {
     const ping = await chrome.tabs.sendMessage(tabId, { type: 'TCT_PING' }).catch(() => null);
     if (!ping || !ping.ok) {
@@ -104,15 +105,25 @@ async function ensureContentOverlay(tabId, config) {
         files: ['content-overlay.js']
       });
     }
+    overlayTabIds.add(tabId);
     await chrome.tabs
       .sendMessage(tabId, {
         type: 'TCT_INIT',
         config,
-        state: runtimeState
+        state: runtimeState,
+        reset: Boolean(options.reset)
       })
       .catch(() => {});
   } catch {
     // Restricted pages like chrome:// cannot be injected
+  }
+}
+
+async function clearOtherOverlays(keepTabId) {
+  for (const oldTabId of Array.from(overlayTabIds)) {
+    if (oldTabId === keepTabId) continue;
+    await chrome.tabs.sendMessage(oldTabId, { type: 'TCT_HIDE_AND_CLEAR' }).catch(() => {});
+    overlayTabIds.delete(oldTabId);
   }
 }
 
@@ -175,9 +186,10 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
     targetTabId = tab.id;
   }
 
-  // Warm offscreen BEFORE requesting streamId so streamId is consumed immediately (<50ms)
+  // Clear stale overlays on other tabs and reset the target tab's overlay before starting new capture
+  await clearOtherOverlays(targetTabId);
   await ensureOffscreenDocument();
-  await ensureContentOverlay(targetTabId, cfg);
+  await ensureContentOverlay(targetTabId, cfg, { reset: true });
 
   const streamId =
     preAcquiredStreamId ||
@@ -254,6 +266,7 @@ async function stopTabCapture() {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  overlayTabIds.delete(tabId);
   if (runtimeState.capturing && runtimeState.activeTabId === tabId) {
     stopTabCapture().catch(() => {});
   }
