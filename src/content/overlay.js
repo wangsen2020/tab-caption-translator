@@ -221,6 +221,17 @@
     trimItems();
   }
 
+  function clearLines() {
+    items.length = 0;
+    renderLines();
+  }
+
+  function hideAndClear() {
+    clearLines();
+    box.classList.add('is-hidden');
+    unlockPill.classList.remove('is-visible');
+  }
+
   function trimItems() {
     const cap = currentConfig.maxLines || 6;
     while (items.length > cap) {
@@ -355,9 +366,16 @@
       return false;
     }
     if (msg.type === 'TCT_INIT') {
+      if (msg.reset) {
+        clearLines();
+      }
+      box.classList.remove('is-hidden');
       applyConfig(msg.config);
       applyStatus(msg.state);
-      box.classList.remove('is-hidden');
+    } else if (msg.type === 'TCT_CLEAR') {
+      clearLines();
+    } else if (msg.type === 'TCT_HIDE_AND_CLEAR') {
+      hideAndClear();
     } else if (msg.type === 'TCT_CONFIG') {
       applyConfig(msg.config);
     } else if (msg.type === 'TCT_STATUS') {
