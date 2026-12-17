@@ -19,12 +19,28 @@ await build({
   entryPoints: {
     background: path.join(root, 'src', 'background', 'background.js'),
     offscreen: path.join(root, 'src', 'offscreen', 'offscreen.js'),
-    popup: path.join(root, 'src', 'popup', 'popup.js'),
-    'content-overlay': path.join(root, 'src', 'content', 'overlay.js')
+    popup: path.join(root, 'src', 'popup', 'popup.js')
   },
   outdir: distDir,
   bundle: true,
   format: 'esm',
+  platform: 'browser',
+  target: ['chrome120'],
+  sourcemap: false,
+  minify: false,
+  define: {
+    'process.env.NODE_ENV': '"production"'
+  }
+});
+
+// Content script must be classic IIFE for manifest content_scripts compatibility
+await build({
+  entryPoints: {
+    'content-overlay': path.join(root, 'src', 'content', 'overlay.js')
+  },
+  outdir: distDir,
+  bundle: true,
+  format: 'iife',
   platform: 'browser',
   target: ['chrome120'],
   sourcemap: false,

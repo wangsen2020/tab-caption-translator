@@ -219,10 +219,14 @@ chrome.runtime.onMessage.addListener((msg) => {
 });
 
 (async function init() {
-  const res = await sendBg('BG_GET_STATE');
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+  const res = await sendBg('BG_GET_STATE', { tabId: activeTab?.id || null });
   if (res?.ok) {
     applyConfig(res.config);
     applyState(res.state);
     applyCacheStats(res.cacheStats);
+    if (res.autoStartPending && !res.state?.capturing) {
+      btnToggleCapture.click();
+    }
   }
 })();

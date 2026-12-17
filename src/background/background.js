@@ -1,4 +1,5 @@
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
+import { isActiveTabError } from '../core/overlay-layout.js';
 import { ChromeStorageCacheStore, TranslationService } from '../core/translator.js';
 
 const CONFIG_STORAGE_KEY = 'tct_config_v1';
@@ -14,6 +15,7 @@ const translator = new TranslationService({ cacheStore });
 let cacheLoadPromise = cacheStore.load();
 let cachedConfig = null;
 let creatingOffscreen = null;
+let pendingAutoStartTabId = null;
 const overlayTabIds = new Set();
 let runtimeState = {
   capturing: false,
@@ -203,6 +205,10 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
       });
     }));
 
+  if (pendingAutoStartTabId === targetTabId) {
+    pendingAutoStartTabId = null;
+  }
+
   runtimeState = {
     ...runtimeState,
     capturing: true,
@@ -267,12 +273,39 @@ async function stopTabCapture() {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   overlayTabIds.delete(tabId);
+  if (pendingAutoStartTabId === tabId) {
+    pendingAutoStartTabId = null;
+  }
   if (runtimeState.capturing && runtimeState.activeTabId === tabId) {
     stopTabCapture().catch(() => {});
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+if (chrome.commands?.onCommand) {
+  chrome.commands.onCommand.addListener(async (command) => {
+    if (command !== 'toggle-capture') return;
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (!tab || !tab.id) return;
+      if (runtimeState.capturing && runtimeState.activeTabId === tab.id) {
+        await stopTabCapture();
+      } else {
+        pendingAutoStartTabId = null;
+        await startTabCapture(tab.id);
+      }
+    } catch (err) {
+      runtimeState = {
+        ...runtimeState,
+        capturing: false,
+        state: 'error',
+        message: err?.message || String(err)
+      };
+      broadcastRuntime();
+    }
+  });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return false;
 
   if (msg.target === 'background') {
@@ -305,7 +338,59 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     await ensureCacheLoaded();
     if (msg.type === 'BG_GET_STATE') {
       const cfg = await getConfig();
-      sendResponse({ ok: true, config: cfg, state: runtimeState, cacheStats: translator.getCacheStats() });
+      const autoStartPending = Boolean(
+        msg.tabId && pendingAutoStartTabId === msg.tabId && !runtimeState.capturing
+      );
+      if (autoStartPending) {
+        pendingAutoStartTabId = null;
+      }
+      sendResponse({
+        ok: true,
+        config: cfg,
+        state: runtimeState,
+        cacheStats: translator.getCacheStats(),
+        autoStartPending
+      });
+    } else if (msg.type === 'BG_GET_TAB_STATUS') {
+      const tabId = sender?.tab?.id;
+      sendResponse({
+        ok: true,
+        capturing: Boolean(runtimeState.capturing && tabId && runtimeState.activeTabId === tabId),
+        state: runtimeState
+      });
+    } else if (msg.type === 'BG_VIDEO_ICON_TOGGLE') {
+      const tabId = sender?.tab?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, error: '未识别当前标签页' });
+        return;
+      }
+      if (runtimeState.capturing && runtimeState.activeTabId === tabId) {
+        const st = await stopTabCapture();
+        sendResponse({ ok: true, action: 'stopped', state: st });
+        return;
+      }
+      try {
+        const st = await startTabCapture(tabId);
+        sendResponse({ ok: true, action: 'started', state: st });
+      } catch (err) {
+        if (isActiveTabError(err)) {
+          pendingAutoStartTabId = tabId;
+          try {
+            if (chrome.action && typeof chrome.action.openPopup === 'function') {
+              await chrome.action.openPopup().catch(() => {});
+            }
+          } catch {
+            // openPopup may require toolbar gesture in Chrome
+          }
+          sendResponse({
+            ok: false,
+            code: 'NEEDS_ACTIVE_TAB',
+            error: '首次监听此页需授权：请点右上角插件图标或按 Alt+Shift+T（将自动开启）'
+          });
+          return;
+        }
+        throw err;
+      }
     } else if (msg.type === 'BG_UPDATE_CONFIG') {
       const updated = await updateConfig(msg.patch);
       sendResponse({ ok: true, config: updated, state: runtimeState });
