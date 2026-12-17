@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tab Caption Translator (WebGPU)</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-root">
+    <section class="card">
+      <div class="card-head">
+        <span class="title">网页音频实时字幕 · WebGPU</span>
+        <span id="status-badge" class="badge">待机中</span>
+      </div>
+      <div class="row">
+        <button id="btn-toggle-capture" class="btn btn-primary flex-grow" type="button">
+          <span id="cap-spinner" class="spinner hidden" aria-hidden="true"></span>
+          <span id="cap-btn-text">开启本页实时字幕</span>
+        </button>
+        <button id="btn-toggle-lock" class="btn" type="button">锁定穿透</button>
+      </div>
+      <div class="meter-wrap">
+        <span class="meter-label">音频电平</span>
+        <div class="meter-track"><div id="rms-fill" class="meter-fill"></div></div>
+        <span id="device-tag" class="device-tag">WEBGPU</span>
+      </div>
+      <div id="status-text" class="info-box">点击「开启本页实时字幕」自动捕获当前标签页声音并本地识别。</div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <label class="lbl" for="sel-model">语音模型</label>
+        <select id="sel-model" class="sel flex-grow"></select>
+      </div>
+      <div class="row">
+        <label class="lbl" for="sel-device">推理后端</label>
+        <select id="sel-device" class="sel flex-grow">
+          <option value="webgpu">WebGPU 加速</option>
+          <option value="wasm">CPU WASM</option>
+        </select>
+        <label class="lbl" for="sel-mode">字幕显示</label>
+        <select id="sel-mode" class="sel flex-grow">
+          <option value="bilingual">上原下译双语</option>
+          <option value="translated">仅中文译文</option>
+          <option value="original">仅英文原文</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="lbl" for="sel-provider">翻译引擎</label>
+        <select id="sel-provider" class="sel flex-grow">
+          <option value="auto">自动免费 (Google + Edge)</option>
+          <option value="google">Google 免费翻译</option>
+          <option value="edge">微软 Edge 免费翻译</option>
+          <option value="ollama">本机 Ollama (Qwen3)</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="lbl" for="rng-font">字幕字号</label>
+        <input id="rng-font" class="rng flex-grow" type="range" min="13" max="36" step="1" />
+        <span id="val-font" class="val">18px</span>
+      </div>
+      <div id="ollama-row" class="row hidden">
+        <label class="lbl" for="inp-ollama-model">模型</label>
+        <input id="inp-ollama-model" class="inp flex-grow" type="text" placeholder="qwen3:8b-local" />
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <button id="btn-test-asr" class="btn btn-primary flex-grow" type="button">
+          <span id="test-spinner" class="spinner hidden" aria-hidden="true"></span>
+          <span id="test-btn-text">测试 WebGPU 模型</span>
+        </button>
+        <button id="btn-clear-cache" class="btn" type="button">清空缓存</button>
+      </div>
+      <div id="cache-stats" class="info-box">本地翻译缓存：0 条 · 命中 0 次</div>
+      <div id="test-result" class="info-box hidden"></div>
+    </section>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

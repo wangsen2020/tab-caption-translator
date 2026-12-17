@@ -1,0 +1,258 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 390px;
+  overflow-x: hidden;
+  background: #0f1420;
+  color: #e2e8f0;
+  font-family: 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+  font-size: 12px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.popup-root {
+  padding: 10px;
+}
+
+.card {
+  background: #171f30;
+  border: 1px solid #29354d;
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+.card:last-child {
+  margin-bottom: 0;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.badge {
+  height: 22px;
+  line-height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #243047;
+  color: #cbd5e1;
+  border: 1px solid #384969;
+  white-space: nowrap;
+}
+
+.badge.is-live {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.5);
+}
+
+.badge.is-loading {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.badge.is-error {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.5);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 -10px -10px 0;
+}
+
+.row + .row,
+.meter-wrap,
+.info-box {
+  margin-top: 10px;
+}
+
+.row + .row {
+  margin-top: 20px;
+}
+
+.row > * {
+  margin-right: 10px;
+  margin-bottom: 10px;
+}
+
+.btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid #354463;
+  background: #212c42;
+  color: #f1f5f9;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: #2b3956;
+  border-color: #4c628c;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.btn-primary {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: #0d9488;
+}
+
+.btn-primary.is-active {
+  background: #991b1b;
+  border-color: #f87171;
+}
+
+.lbl {
+  height: 30px;
+  line-height: 30px;
+  color: #cbd5e1;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sel,
+.inp {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid #354463;
+  background: #101725;
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+  min-width: 96px;
+}
+
+.sel:focus,
+.inp:focus {
+  border-color: #38bdf8;
+}
+
+.flex-grow {
+  flex: 1 1 110px;
+  min-width: 90px;
+}
+
+.rng {
+  width: 66px;
+  height: 30px;
+  margin-top: 0;
+  margin-left: 0;
+  accent-color: #14b8a6;
+  cursor: pointer;
+}
+
+.val {
+  height: 30px;
+  line-height: 30px;
+  min-width: 32px;
+  color: #94a3b8;
+  font-size: 12px;
+}
+
+.meter-wrap {
+  display: flex;
+  align-items: center;
+  margin-top: 20px;
+}
+
+.meter-label {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-right: 10px;
+  white-space: nowrap;
+}
+
+.meter-track {
+  flex: 1;
+  height: 8px;
+  background: #101725;
+  border: 1px solid #263248;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-right: 10px;
+}
+
+.meter-fill {
+  width: 0%;
+  height: 100%;
+  background: linear-gradient(90deg, #14b8a6, #38bdf8);
+  transition: width 0.1s linear;
+}
+
+.device-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #5eead4;
+  white-space: nowrap;
+}
+
+.info-box {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #101725;
+  border: 1px solid #263248;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.row + .info-box {
+  margin-top: 20px;
+}
+
+.spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  margin-right: 6px;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

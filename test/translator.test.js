@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ChromeStorageCacheStore, TranslationService } from '../src/core/translator.js';
+
+test('TranslationService falls back from Google to Edge and persists normalized cache to ChromeStorageCacheStore', async () => {
+  const memoryArea = {
+    data: {},
+    async get(key) {
+      return { [key]: this.data[key] };
+    },
+    async set(obj) {
+      Object.assign(this.data, obj);
+    }
+  };
+
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls++;
+    if (url.includes('translate.googleapis.com')) {
+      return { ok: false, status: 503, text: async () => '' };
+    }
+    if (url.includes('edge.microsoft.com')) {
+      return { ok: true, status: 200, text: async () => 'jwt' };
+    }
+    if (url.includes('api-edge.cognitive.microsofttranslator.com')) {
+      return { ok: true, status: 200, json: async () => [{ translations: [{ text: '欢迎使用实时字幕。' }] }] };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const cache1 = new ChromeStorageCacheStore({ storageArea: memoryArea, flushDelayMs: 0 });
+  const svc1 = new TranslationService({ fetchImpl, cacheStore: cache1 });
+  const r1 = await svc1.translate('Welcome to live captions.', { translatorProvider: 'auto', targetLang: 'zh-Hans' });
+  assert.equal(r1.text, '欢迎使用实时字幕。');
+  assert.equal(r1.providerUsed, 'edge');
+  assert.equal(r1.cached, false);
+
+  const callsBeforeReload = calls;
+  const cache2 = new ChromeStorageCacheStore({ storageArea: memoryArea, flushDelayMs: 0 });
+  const loaded = await cache2.load();
+  assert.equal(loaded, 1);
+
+  const svc2 = new TranslationService({ fetchImpl, cacheStore: cache2 });
+  const r2 = await svc2.translate('  welcome   to live captions. ', { translatorProvider: 'auto', targetLang: 'zh-Hans' });
+  assert.equal(r2.text, '欢迎使用实时字幕。');
+  assert.equal(r2.cached, true);
+  assert.equal(calls, callsBeforeReload);
+});
+
+test('TranslationService routes Ollama to native /api/chat with think:false and strips <think> tags', async () => {
+  let req = null;
+  const fetchImpl = async (url, init) => {
+    req = { url, body: JSON.parse(init.body) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ message: { content: '<think>reasoning</think>本地大模型翻译成功。' } })
+    };
+  };
+
+  const svc = new TranslationService({ fetchImpl });
+  const res = await svc.translate('Local LLM works.', {
+    translatorProvider: 'ollama',
+    targetLang: 'zh-Hans',
+    ollamaBaseUrl: 'http://127.0.0.1:11434/v1',
+    ollamaModel: 'qwen3:8b-local'
+  });
+  assert.equal(res.text, '本地大模型翻译成功。');
+  assert.equal(req.url, 'http://127.0.0.1:11434/api/chat');
+  assert.equal(req.body.think, false);
+  assert.equal(req.body.stream, false);
+});
