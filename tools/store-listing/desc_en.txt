@@ -1,0 +1,9 @@
+CapTrans gives any web video real-time bilingual subtitles directly inside Chrome — powered by local WebGPU speech recognition (Moonshine / Whisper) and zero-GPU native caption translation.
+
+Key Features:
+- Local WebGPU Speech Recognition (automatic CPU WASM fallback): captures live tab audio via Chrome tabCapture without muting your video, runs Moonshine or Whisper locally on your GPU, and never uploads your audio.
+- Zero-GPU Native Caption Fast-Path: automatically translates existing YouTube, Bilibili, and HTML5 <track> subtitles with zero GPU overhead when available.
+- Multi-Language Support: supports English, Japanese, Korean, Spanish, French, German, or auto-detect source audio, with sentence-boundary merging for natural translation.
+- Flexible Translation Engines + Local Cache: switch between free Google / Edge translation or your local Ollama instance, backed by a persistent 2,000-entry local LRU cache.
+- Clean Desktop-Lyric Floating Overlay: Shadow DOM subtitle box works in fullscreen mode, supports vertical height resizing, drag positioning, auto-fade on silence, click-through lock mode, and a hover-only quick-launch icon on X, YouTube, Bilibili, LinkedIn, and Facebook videos.
+- Shortcut Ready: press Alt+Shift+T anytime to start or stop captioning on the current tab.

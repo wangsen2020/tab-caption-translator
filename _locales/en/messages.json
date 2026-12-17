@@ -1,0 +1,14 @@
+{
+  "extName": {
+    "message": "CapTrans – Live Video Subtitle Translator",
+    "description": "Extension name shown in Chrome Web Store and toolbar"
+  },
+  "extDesc": {
+    "message": "Real-time bilingual subtitles for any web video using local WebGPU speech recognition (Moonshine/Whisper) and native captions.",
+    "description": "Extension summary shown in Chrome Web Store"
+  },
+  "cmdToggleCapture": {
+    "message": "Toggle live video subtitle translation on current tab",
+    "description": "Keyboard shortcut description"
+  }
+}
