@@ -19,6 +19,65 @@ export function clampOverlayHeight(height, viewportHeight = 900) {
 }
 
 /**
+ * Clamp overlay box coordinates so the entire box stays within the visible viewport.
+ */
+export function clampOverlayPosition({
+  left,
+  top,
+  width,
+  height,
+  viewportWidth = 1280,
+  viewportHeight = 720,
+  margin = 8
+}) {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1280;
+  const vh = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 720;
+  const safeMargin = Number.isFinite(margin) && margin >= 0 ? Math.round(margin) : 8;
+  const safeW = Number.isFinite(width) && width > 0 ? width : 0;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 0;
+
+  const maxLeft = Math.max(safeMargin, Math.round(vw - safeW - safeMargin));
+  const maxTop = Math.max(safeMargin, Math.round(vh - safeH - safeMargin));
+
+  const rawLeft = Number.isFinite(left) ? Math.round(left) : safeMargin;
+  const rawTop = Number.isFinite(top) ? Math.round(top) : safeMargin;
+
+  return {
+    left: Math.max(safeMargin, Math.min(maxLeft, rawLeft)),
+    top: Math.max(safeMargin, Math.min(maxTop, rawTop))
+  };
+}
+
+/**
+ * Check whether pointer coordinates (x, y) fall inside a DOMRect-like box.
+ */
+export function isPointInRect(x, y, rect) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !rect) return false;
+  const { left, right, top, bottom } = rect;
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(right) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(bottom)
+  ) {
+    return false;
+  }
+  return x >= left && x <= right && y >= top && y <= bottom;
+}
+
+/**
+ * Return whether a <video> is allowed to render a trigger badge under the current fullscreen state.
+ */
+export function isVideoAllowedInFullscreen(video, fullscreenElement) {
+  if (!fullscreenElement) return true;
+  if (!video) return false;
+  return (
+    video === fullscreenElement ||
+    (typeof fullscreenElement.contains === 'function' && fullscreenElement.contains(video))
+  );
+}
+
+/**
  * Compute updated top and height when resizing the subtitle box vertically only.
  * Width is intentionally excluded and stays fixed.
  */
