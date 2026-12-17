@@ -3,10 +3,13 @@ import {
   DEFAULT_BOX_HEIGHT,
   MIN_BOX_HEIGHT,
   clampOverlayHeight,
+  clampOverlayPosition,
   computePagePlaybackState,
   computeVerticalResize,
   computeVideoBadgeRect,
-  isEligibleVideoRect
+  isEligibleVideoRect,
+  isPointInRect,
+  isVideoAllowedInFullscreen
 } from '../core/overlay-layout.js';
 import {
   NativeCaptionTracker,
@@ -48,7 +51,7 @@ import {
       border: 1px solid rgba(255, 255, 255, 0.28);
       background: rgba(15, 23, 42, 0.68);
       color: #f8fafc;
-      pointer-events: auto;
+      pointer-events: none;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -56,25 +59,31 @@ import {
       backdrop-filter: blur(6px);
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
       transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, opacity 0.16s ease;
-      opacity: 0.84;
+      opacity: 0;
     }
-    .tct-video-badge:hover {
+    .tct-video-badge.is-visible {
+      opacity: 0.86;
+      pointer-events: auto;
+    }
+    .tct-video-badge.is-visible:hover {
       opacity: 1;
       background: rgba(15, 23, 42, 0.9);
       border-color: rgba(56, 189, 248, 0.85);
       transform: scale(1.05);
     }
     .tct-video-badge.is-active {
-      opacity: 1;
       background: rgba(16, 185, 129, 0.88);
       border-color: rgba(167, 243, 208, 0.95);
       color: #ffffff;
     }
     .tct-video-badge.is-pending {
-      opacity: 1;
       background: rgba(245, 158, 11, 0.88);
       border-color: rgba(253, 230, 138, 0.95);
       color: #ffffff;
+    }
+    .tct-video-badge.is-visible.is-active,
+    .tct-video-badge.is-visible.is-pending {
+      opacity: 1;
     }
     .tct-video-badge svg {
       width: 17px;
@@ -328,11 +337,58 @@ import {
 
   shadow.append(style, badgesLayer, box, unlockPill);
 
+  let savedBoxPos = null;
+  let savedBoxHeight = null;
+
+  function clampBoxIntoViewport() {
+    if (Number.isFinite(savedBoxHeight)) {
+      box.style.height = `${clampOverlayHeight(savedBoxHeight, window.innerHeight)}px`;
+    } else if (box.style.height) {
+      const parsedH = parseFloat(box.style.height);
+      if (Number.isFinite(parsedH)) {
+        box.style.height = `${clampOverlayHeight(parsedH, window.innerHeight)}px`;
+      }
+    }
+
+    const hasCustomPos = savedBoxPos !== null || (box.style.top && box.style.top !== 'auto');
+    if (!hasCustomPos) return;
+
+    const boxWidth = box.offsetWidth || Math.min(760, Math.round(window.innerWidth * 0.88));
+    const boxHeight =
+      box.offsetHeight ||
+      (Number.isFinite(savedBoxHeight) ? clampOverlayHeight(savedBoxHeight, window.innerHeight) : null) ||
+      parseFloat(box.style.height) ||
+      DEFAULT_BOX_HEIGHT;
+    const rawLeft = savedBoxPos ? savedBoxPos.left : parseFloat(box.style.left);
+    const rawTop = savedBoxPos ? savedBoxPos.top : parseFloat(box.style.top);
+    const clamped = clampOverlayPosition({
+      left: rawLeft,
+      top: rawTop,
+      width: boxWidth,
+      height: boxHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight
+    });
+    box.style.left = `${clamped.left}px`;
+    box.style.top = `${clamped.top}px`;
+    box.style.bottom = 'auto';
+    box.style.transform = 'none';
+  }
+
   function mountToFullscreenSafeRoot() {
     const parent = document.fullscreenElement || document.documentElement || document.body;
     if (parent && host.parentElement !== parent) {
       parent.appendChild(host);
     }
+    if (!document.fullscreenElement) {
+      fsPointerActive = false;
+      if (fsIdleTimer) {
+        clearTimeout(fsIdleTimer);
+        fsIdleTimer = null;
+      }
+    }
+    clampBoxIntoViewport();
+    requestAnimationFrame(() => clampBoxIntoViewport());
     scheduleSyncBadges();
   }
 
@@ -358,6 +414,10 @@ import {
   // Video top-right badge manager (X, LinkedIn, Facebook, and injected pages)
   const badgeMap = new Map();
   let badgeSyncScheduled = false;
+  let pointerPos = { x: NaN, y: NaN, inside: false };
+  let hoveredBadgeVideo = null;
+  let fsPointerActive = false;
+  let fsIdleTimer = null;
 
   const BADGE_SVG =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
@@ -384,12 +444,23 @@ import {
     }
   }
 
-  function createBadgeButton() {
+  function createBadgeButton(video) {
     const btn = document.createElement('button');
     btn.className = 'tct-video-badge';
     btn.type = 'button';
     btn.innerHTML = BADGE_SVG;
     applyBadgeVisual(btn);
+
+    btn.addEventListener('mouseenter', () => {
+      hoveredBadgeVideo = video;
+      btn.classList.add('is-visible');
+    });
+    btn.addEventListener('mouseleave', () => {
+      if (hoveredBadgeVideo === video) {
+        hoveredBadgeVideo = null;
+      }
+      scheduleSyncBadges();
+    });
 
     const stopOnly = (e) => {
       e.stopPropagation();
@@ -408,6 +479,7 @@ import {
           badgeCapturing = false;
           badgePendingAuth = true;
           box.classList.remove('is-hidden');
+          clampBoxIntoViewport();
           statusBar.classList.remove('is-empty');
           statusBar.textContent = res.error || '首次监听此页需授权：请点右上角插件图标或按 Alt+Shift+T';
           updateBadgesAppearance();
@@ -421,6 +493,7 @@ import {
           updateBadgesAppearance();
         } else if (res.error) {
           box.classList.remove('is-hidden');
+          clampBoxIntoViewport();
           statusBar.classList.remove('is-empty');
           statusBar.textContent = `异常: ${res.error}`;
         }
@@ -441,12 +514,14 @@ import {
 
   function syncVideoBadges() {
     badgeSyncScheduled = false;
+    const fsEl = document.fullscreenElement || null;
     const videos = Array.from(document.querySelectorAll('video'));
     const seen = new Set();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
     for (const video of videos) {
+      if (!isVideoAllowedInFullscreen(video, fsEl)) continue;
       if (!isVideoVisibleStyle(video)) continue;
       const rect = video.getBoundingClientRect();
       if (!isEligibleVideoRect(rect, vw, vh)) continue;
@@ -454,17 +529,27 @@ import {
       seen.add(video);
       let btn = badgeMap.get(video);
       if (!btn) {
-        btn = createBadgeButton();
+        btn = createBadgeButton(video);
         badgeMap.set(video, btn);
         badgesLayer.appendChild(btn);
       }
       const pos = computeVideoBadgeRect(rect, vw, vh);
       btn.style.left = `${pos.left}px`;
       btn.style.top = `${pos.top}px`;
+
+      const pointerOverVideo = pointerPos.inside && isPointInRect(pointerPos.x, pointerPos.y, rect);
+      const hoveringBadge = hoveredBadgeVideo === video;
+      const visible = fsEl
+        ? hoveringBadge || (pointerOverVideo && fsPointerActive)
+        : hoveringBadge || pointerOverVideo;
+      btn.classList.toggle('is-visible', visible);
     }
 
     for (const [video, btn] of badgeMap.entries()) {
       if (!seen.has(video)) {
+        if (hoveredBadgeVideo === video) {
+          hoveredBadgeVideo = null;
+        }
         btn.remove();
         badgeMap.delete(video);
       }
@@ -480,7 +565,51 @@ import {
   mountToFullscreenSafeRoot();
   document.addEventListener('fullscreenchange', mountToFullscreenSafeRoot);
   document.addEventListener('scroll', scheduleSyncBadges, { capture: true, passive: true });
-  window.addEventListener('resize', scheduleSyncBadges, { passive: true });
+  document.addEventListener(
+    'pointermove',
+    (e) => {
+      pointerPos = { x: e.clientX, y: e.clientY, inside: true };
+      if (document.fullscreenElement) {
+        fsPointerActive = true;
+        if (fsIdleTimer) clearTimeout(fsIdleTimer);
+        fsIdleTimer = setTimeout(() => {
+          fsIdleTimer = null;
+          fsPointerActive = false;
+          scheduleSyncBadges();
+        }, 2500);
+      }
+      scheduleSyncBadges();
+    },
+    { capture: true, passive: true }
+  );
+  document.addEventListener('mouseleave', () => {
+    pointerPos.inside = false;
+    hoveredBadgeVideo = null;
+    fsPointerActive = false;
+    if (fsIdleTimer) {
+      clearTimeout(fsIdleTimer);
+      fsIdleTimer = null;
+    }
+    scheduleSyncBadges();
+  });
+  window.addEventListener('blur', () => {
+    pointerPos.inside = false;
+    hoveredBadgeVideo = null;
+    fsPointerActive = false;
+    if (fsIdleTimer) {
+      clearTimeout(fsIdleTimer);
+      fsIdleTimer = null;
+    }
+    scheduleSyncBadges();
+  });
+  window.addEventListener(
+    'resize',
+    () => {
+      clampBoxIntoViewport();
+      scheduleSyncBadges();
+    },
+    { passive: true }
+  );
 
   function scheduleAutoFade() {
     if (fadeTimer) {
@@ -648,6 +777,7 @@ import {
       badgeCapturing = true;
       badgePendingAuth = false;
       box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `加载 ${st.progress.device?.toUpperCase() || 'WebGPU'} 模型：${st.progress.percent || 0}%`;
       revealAndResetFade();
@@ -655,6 +785,7 @@ import {
       badgeCapturing = true;
       badgePendingAuth = false;
       box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
       statusBar.classList.remove('is-empty');
       statusBar.textContent = st.message || '正在加载 WebGPU 模型…';
       revealAndResetFade();
@@ -662,6 +793,7 @@ import {
       badgeCapturing = true;
       badgePendingAuth = false;
       box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
       statusBar.classList.remove('is-empty');
       statusBar.textContent =
         st.deviceUsed === 'native'
@@ -672,6 +804,7 @@ import {
       badgeCapturing = false;
       lastSentPaused = null;
       box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
       statusBar.classList.remove('is-empty');
       statusBar.textContent = `异常: ${st.message || ''}`;
       revealAndResetFade();
@@ -693,6 +826,7 @@ import {
   function addCaption(cap) {
     if (!cap || !cap.original) return;
     box.classList.remove('is-hidden');
+    clampBoxIntoViewport();
     revealAndResetFade();
     if (cap.isRevision && cap.previousText) {
       const idx = items.findIndex((it) => it.original === cap.previousText);
@@ -708,16 +842,15 @@ import {
 
   // Restore persisted coordinates and vertical height
   chrome.storage?.local.get([POS_KEY, HEIGHT_KEY], (obj) => {
-    const pos = obj?.[POS_KEY];
-    if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
-      box.style.left = `${pos.left}px`;
-      box.style.top = `${pos.top}px`;
-      box.style.bottom = 'auto';
-      box.style.transform = 'none';
-    }
     const savedHeight = obj?.[HEIGHT_KEY];
     if (Number.isFinite(savedHeight)) {
+      savedBoxHeight = savedHeight;
       box.style.height = `${clampOverlayHeight(savedHeight, window.innerHeight)}px`;
+    }
+    const pos = obj?.[POS_KEY];
+    if (pos && Number.isFinite(pos.left) && Number.isFinite(pos.top)) {
+      savedBoxPos = { left: pos.left, top: pos.top };
+      clampBoxIntoViewport();
     }
   });
 
@@ -803,9 +936,11 @@ import {
       resizeTop.classList.remove('is-resizing');
       resizeBottom.classList.remove('is-resizing');
       resizeState = null;
-      const toSave = { [HEIGHT_KEY]: Math.round(rect.height) };
+      savedBoxHeight = Math.round(rect.height);
+      const toSave = { [HEIGHT_KEY]: savedBoxHeight };
       if (wasTop) {
-        toSave[POS_KEY] = { left: Math.round(rect.left), top: Math.round(rect.top) };
+        savedBoxPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+        toSave[POS_KEY] = savedBoxPos;
       }
       chrome.storage?.local.set(toSave);
       return;
@@ -813,7 +948,8 @@ import {
     if (!dragState) return;
     const rect = box.getBoundingClientRect();
     dragState = null;
-    chrome.storage?.local.set({ [POS_KEY]: { left: Math.round(rect.left), top: Math.round(rect.top) } });
+    savedBoxPos = { left: Math.round(rect.left), top: Math.round(rect.top) };
+    chrome.storage?.local.set({ [POS_KEY]: savedBoxPos });
   });
 
   btnMode.addEventListener('click', (e) => {
@@ -871,6 +1007,7 @@ import {
       badgeCapturing = Boolean(msg.state?.capturing);
       lastSentPaused = null;
       box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
       revealAndResetFade();
       applyConfig(msg.config);
       applyStatus(msg.state);
