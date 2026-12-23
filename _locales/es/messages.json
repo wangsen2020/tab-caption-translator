@@ -1,0 +1,386 @@
+{
+  "extName": {
+    "message": "CapTrans – Traductor de subtítulos en vivo"
+  },
+  "extDesc": {
+    "message": "Subtítulos bilingües en vivo para videos web. Traduce subtítulos existentes o reconoce la voz en tu equipo con WebGPU."
+  },
+  "cmdToggleCapture": {
+    "message": "Activar o detener los subtítulos en esta pestaña"
+  },
+  "title": {
+    "message": "CapTrans · Subtítulos en vivo"
+  },
+  "ui": {
+    "message": "Interfaz"
+  },
+  "browser": {
+    "message": "Idioma del navegador"
+  },
+  "target": {
+    "message": "Traducir a"
+  },
+  "source": {
+    "message": "Idioma del audio"
+  },
+  "auto": {
+    "message": "Automático"
+  },
+  "zh": {
+    "message": "Chino"
+  },
+  "zhHans": {
+    "message": "Chino simplificado"
+  },
+  "en": {
+    "message": "Inglés"
+  },
+  "es": {
+    "message": "Español"
+  },
+  "de": {
+    "message": "Alemán"
+  },
+  "ko": {
+    "message": "Coreano"
+  },
+  "fr": {
+    "message": "Francés"
+  },
+  "ja": {
+    "message": "Japonés"
+  },
+  "model": {
+    "message": "Modelo de voz"
+  },
+  "moonTiny": {
+    "message": "Moonshine Tiny · Inglés · 50 MB"
+  },
+  "moonBase": {
+    "message": "Moonshine Base · Inglés · 120 MB"
+  },
+  "whisperTiny": {
+    "message": "Whisper Tiny · Inglés · 65 MB"
+  },
+  "whisperBase": {
+    "message": "Whisper Base · Multilingüe · 150 MB"
+  },
+  "sentenceLabel": {
+    "message": "Segmentación"
+  },
+  "sentence": {
+    "message": "Por frase"
+  },
+  "realtime": {
+    "message": "Por fragmentos"
+  },
+  "device": {
+    "message": "Procesador"
+  },
+  "mode": {
+    "message": "Mostrar"
+  },
+  "bilingual": {
+    "message": "Bilingüe"
+  },
+  "translated": {
+    "message": "Solo traducción"
+  },
+  "original": {
+    "message": "Solo original"
+  },
+  "captionSource": {
+    "message": "Subtítulos"
+  },
+  "native": {
+    "message": "Usar existentes"
+  },
+  "asr": {
+    "message": "Voz local"
+  },
+  "fade": {
+    "message": "Ocultar tras"
+  },
+  "always": {
+    "message": "Nunca"
+  },
+  "seconds": {
+    "message": "$ARG1$ s de silencio",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "provider": {
+    "message": "Traductor"
+  },
+  "autoProvider": {
+    "message": "Automático · Google / Edge"
+  },
+  "ollama": {
+    "message": "Ollama local"
+  },
+  "ollamaModel": {
+    "message": "Modelo Ollama"
+  },
+  "font": {
+    "message": "Tamaño"
+  },
+  "opacity": {
+    "message": "Transparencia del fondo"
+  },
+  "percent": {
+    "message": "$ARG1$% de transparencia",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "scale": {
+    "message": "Ampliar subtítulos en pantalla completa"
+  },
+  "test": {
+    "message": "Probar modelo"
+  },
+  "clear": {
+    "message": "Borrar caché"
+  },
+  "clearTip": {
+    "message": "Borrar traducciones y subtítulos guardados"
+  },
+  "stats": {
+    "message": "Traducciones · $ARG1$ guardadas · $ARG2$ reutilizadas",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      }
+    }
+  },
+  "start": {
+    "message": "Activar subtítulos"
+  },
+  "stop": {
+    "message": "Detener subtítulos"
+  },
+  "lock": {
+    "message": "Bloquear"
+  },
+  "unlock": {
+    "message": "Desbloquear"
+  },
+  "audio": {
+    "message": "Nivel de audio"
+  },
+  "listening": {
+    "message": "Escuchando"
+  },
+  "loading": {
+    "message": "Cargando"
+  },
+  "idle": {
+    "message": "En espera"
+  },
+  "error": {
+    "message": "Error"
+  },
+  "inactive": {
+    "message": "Subtítulos desactivados"
+  },
+  "stopped": {
+    "message": "Subtítulos detenidos"
+  },
+  "progress": {
+    "message": "Cargando modelo $ARG1$ · $ARG2$%$ARG3$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      }
+    }
+  },
+  "modelLoading": {
+    "message": "Cargando el modelo de voz local…"
+  },
+  "nativeLive": {
+    "message": "Traduciendo subtítulos existentes"
+  },
+  "live": {
+    "message": "Escuchando ($ARG1$)",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "autoModel": {
+    "message": "Se seleccionó Whisper Base multilingüe"
+  },
+  "testing": {
+    "message": "Probando…"
+  },
+  "testHint": {
+    "message": "Prueba con audio en inglés. La primera vez se descarga el modelo."
+  },
+  "testResult": {
+    "message": "$ARG1$ · Voz $ARG2$ ms · Traducción $ARG3$ ms$ARG4$ — Original: $ARG5$ · Traducción: $ARG6$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      },
+      "arg4": {
+        "content": "$4"
+      },
+      "arg5": {
+        "content": "$5"
+      },
+      "arg6": {
+        "content": "$6"
+      }
+    }
+  },
+  "cached": {
+    "message": "En caché"
+  },
+  "latest": {
+    "message": "Transcripción: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noTab": {
+    "message": "No se encontró la pestaña activa"
+  },
+  "unsupported": {
+    "message": "Abre una página con video. No se puede capturar audio en páginas internas."
+  },
+  "noAudio": {
+    "message": "No se pudo acceder al audio de la pestaña"
+  },
+  "grant": {
+    "message": "Pulsa CapTrans en la barra o Alt+Shift+T para permitir los subtítulos."
+  },
+  "unknown": {
+    "message": "Error desconocido"
+  },
+  "failed": {
+    "message": "Error en la operación: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "startFailed": {
+    "message": "No se pudo iniciar: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "stopFailed": {
+    "message": "No se pudo detener: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "testFailed": {
+    "message": "Error en la prueba: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearFailed": {
+    "message": "No se pudo borrar la caché"
+  },
+  "translationFailed": {
+    "message": "Error de traducción: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "speechFailed": {
+    "message": "Error de reconocimiento de voz"
+  },
+  "resize": {
+    "message": "Arrastra para ajustar la altura"
+  },
+  "cycle": {
+    "message": "Alternar entre bilingüe, traducción y original"
+  },
+  "lockTip": {
+    "message": "Bloquear subtítulos y permitir clics a través de ellos"
+  },
+  "hide": {
+    "message": "Ocultar subtítulos"
+  },
+  "placeholder": {
+    "message": "Reproduce un video con voz para ver los subtítulos."
+  },
+  "waitPlay": {
+    "message": "Esperando la reproducción · Pulsa para detener"
+  },
+  "waitAudio": {
+    "message": "Conectando al audio · Pulsa para detener"
+  },
+  "badgeOn": {
+    "message": "Escuchando · Pulsa para detener los subtítulos"
+  },
+  "badgeOff": {
+    "message": "Activar subtítulos traducidos"
+  },
+  "providerError": {
+    "message": "$ARG1$ no devolvió una traducción válida",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "providerAuth": {
+    "message": "No se pudo conectar con $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "audioDownload": {
+    "message": "No se pudo descargar el audio de prueba (HTTP $ARG1$)",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "networkError": {
+    "message": "Comprueba tu conexión y el servicio de traducción."
+  },
+  "serviceError": {
+    "message": "El servicio de subtítulos no está disponible"
+  }
+}

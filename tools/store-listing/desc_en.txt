@@ -1,9 +1,18 @@
-CapTrans gives any web video real-time bilingual subtitles directly inside Chrome — powered by local WebGPU speech recognition (Moonshine / Whisper) and zero-GPU native caption translation.
+CapTrans translates video subtitles in real time in Chrome. Read the original, the translation, or both together.
 
-Key Features:
-- Local WebGPU Speech Recognition (automatic CPU WASM fallback): captures live tab audio via Chrome tabCapture without muting your video, runs Moonshine or Whisper locally on your GPU, and never uploads your audio.
-- Zero-GPU Native Caption Fast-Path: automatically translates existing YouTube, Bilibili, and HTML5 <track> subtitles with zero GPU overhead when available.
-- Multi-Language Support: supports English, Japanese, Korean, Spanish, French, German, or auto-detect source audio, with sentence-boundary merging for natural translation.
-- Flexible Translation Engines + Local Cache: switch between free Google / Edge translation or your local Ollama instance, backed by a persistent 2,000-entry local LRU cache.
-- Clean Desktop-Lyric Floating Overlay: Shadow DOM subtitle box works in fullscreen mode, supports vertical height resizing, drag positioning, auto-fade on silence, click-through lock mode, and a hover-only quick-launch icon on X, YouTube, Bilibili, LinkedIn, and Facebook videos.
-- Shortcut Ready: press Alt+Shift+T anytime to start or stop captioning on the current tab.
+Choose your languages
+• The interface follows your browser language by default. You can also select English, Simplified Chinese or Spanish.
+• Translate subtitles into English, Simplified Chinese or Spanish independently of the interface. For example, keep the controls in English and watch a Spanish video with Chinese subtitles.
+• For speech in Chinese or Spanish, select the spoken language to use a multilingual Whisper model.
+
+In-video subtitles on X and LinkedIn
+• Select a video with its caption button. In a busy feed, only the selected player gets subtitles. Select another video to switch.
+• Replay a line, drag the playhead back, or reopen a supported video and enable captions again. CapTrans reuses locally saved subtitles for that part of the video and processes missing sections as you watch.
+• Adjust text size and background transparency. Fullscreen keeps your chosen size by default, with optional proportional scaling.
+
+Speech recognition and translation
+• Use available captions on YouTube, Bilibili and supported HTML5 players. For speech recognition, Moonshine or Whisper runs locally using WebGPU or CPU. The first use downloads the selected model.
+• Online translation sends subtitle text to Google or Microsoft. You can also use a local Ollama model. Original-only mode skips translation. Audio stays on your device.
+• On other compatible pages, use the floating subtitle panel. Press Alt+Shift+T to start or stop captions for the current tab.
+
+Live recognition may lag or mishear speech, especially over music. Saved subtitles can repeat earlier recognition errors. Clearing the cache removes saved translations and timed subtitles. Protected media and some embedded players may not expose captions or audio.

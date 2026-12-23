@@ -1,8 +1,10 @@
+import { setLocale, statusMessage, t } from '../core/i18n.js';
 import {
   MODEL_CATALOG,
   SOURCE_LANG_OPTIONS,
   autoSelectModelForSourceLang
 } from '../core/config.js';
+import { isActiveTabError } from '../core/overlay-layout.js';
 
 const statusBadge = document.getElementById('status-badge');
 const btnToggleCapture = document.getElementById('btn-toggle-capture');
@@ -13,6 +15,8 @@ const rmsFill = document.getElementById('rms-fill');
 const deviceTag = document.getElementById('device-tag');
 const statusText = document.getElementById('status-text');
 
+const selUi = document.getElementById('sel-ui-lang');
+const selTarget = document.getElementById('sel-target-lang');
 const selModel = document.getElementById('sel-model');
 const selSourceLang = document.getElementById('sel-source-lang');
 const selSentenceMode = document.getElementById('sel-sentence-mode');
@@ -23,6 +27,7 @@ const selAutofade = document.getElementById('sel-autofade');
 const selProvider = document.getElementById('sel-provider');
 const rngFont = document.getElementById('rng-font');
 const valFont = document.getElementById('val-font');
+const chkScaleFullscreen = document.getElementById('chk-scale-fullscreen');
 const rngOpacity = document.getElementById('rng-opacity');
 const valOpacity = document.getElementById('val-opacity');
 const ollamaRow = document.getElementById('ollama-row');
@@ -41,40 +46,77 @@ let currentState = null;
 for (const m of MODEL_CATALOG) {
   const opt = document.createElement('option');
   opt.value = m.id;
-  opt.textContent = m.label;
+  opt.dataset.i18n = m.labelKey;
   selModel.appendChild(opt);
 }
 
 for (const lang of SOURCE_LANG_OPTIONS) {
   const opt = document.createElement('option');
   opt.value = lang.code;
-  opt.textContent = lang.label;
+  opt.dataset.i18n = lang.code;
   selSourceLang.appendChild(opt);
 }
+
+let cacheStats;
+function localize(preference) {
+  const lang = setLocale(preference);
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : lang;
+  document.documentElement.dir = 'ltr';
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    el.textContent = t(el.dataset.i18n, el.value);
+  }
+  for (const attr of ['title', 'aria-label']) {
+    for (const el of document.querySelectorAll('[data-i18n-' + attr + ']')) {
+      el.setAttribute(attr, t(el.getAttribute('data-i18n-' + attr)));
+    }
+  }
+  if (cacheStats) applyCacheStats(cacheStats);
+  testResultEl.classList.add('hidden');
+  if (btnTestAsr.disabled) testBtnText.textContent = t('testing');
+}
+localize('auto');
 
 function sendBg(type, payload = {}) {
   return chrome.runtime.sendMessage({ type, ...payload });
 }
 
+function showTransparency(percent) {
+  rngOpacity.value = String(percent);
+  rngOpacity.setAttribute('aria-valuetext', t('percent', percent));
+  valOpacity.textContent = percent + '%';
+}
+
 function applyConfig(cfg) {
   if (!cfg) return;
+  if (currentConfig?.uiLang !== cfg.uiLang) localize(cfg.uiLang);
   currentConfig = cfg;
+  selUi.value = cfg.uiLang;
+  selTarget.value = cfg.targetLang;
+  selTarget.disabled = cfg.displayMode === 'original';
+  for (const opt of selModel.options) {
+    opt.disabled = autoSelectModelForSourceLang(opt.value, cfg.sourceLang) !== opt.value;
+  }
   selModel.value = cfg.modelId;
   selSourceLang.value = cfg.sourceLang || 'auto';
   selSentenceMode.value = cfg.sentenceMode || 'sentence';
   selDevice.value = cfg.devicePreference;
   selMode.value = cfg.displayMode;
   selNativeMode.value = cfg.preferNativeCaptions !== false ? 'native' : 'asr';
-  selAutofade.value = String(cfg.autoFadeSec ?? 6);
+  const fade = String(cfg.autoFadeSec ?? 6);
+  if (![...selAutofade.options].some(opt => opt.value === fade)) {
+    const opt = new Option(t('seconds', fade), fade);
+    opt.dataset.i18n = 'seconds';
+    selAutofade.prepend(opt);
+  }
+  selAutofade.value = fade;
   selProvider.value = cfg.translatorProvider;
+  chkScaleFullscreen.checked = cfg.scaleFullscreen === true;
   rngFont.value = String(cfg.fontSize);
   valFont.textContent = `${cfg.fontSize}px`;
-  const opacityPct = Math.round((cfg.bgOpacity ?? 0.58) * 100);
-  rngOpacity.value = String(opacityPct);
-  valOpacity.textContent = `${opacityPct}%`;
+  showTransparency(100 - Math.round((cfg.bgOpacity ?? 0.58) * 100));
   inpOllamaModel.value = cfg.ollamaModel || 'qwen3:8b-local';
   ollamaRow.classList.toggle('hidden', cfg.translatorProvider !== 'ollama');
-  btnToggleLock.textContent = cfg.locked ? '解锁穿透' : '锁定穿透';
+  btnToggleLock.textContent = cfg.locked ? t('unlock') : t('lock');
 }
 
 function setStatusText(text) {
@@ -89,36 +131,33 @@ function applyState(st) {
 
   statusBadge.classList.remove('is-live', 'is-loading', 'is-error');
   if (st.state === 'listening') {
-    statusBadge.textContent = '监听中';
+    statusBadge.textContent = t('listening');
     statusBadge.classList.add('is-live');
   } else if (st.state === 'loading_model') {
-    statusBadge.textContent = '加载模型中';
+    statusBadge.textContent = t('loading');
     statusBadge.classList.add('is-loading');
   } else if (st.state === 'error') {
-    statusBadge.textContent = '异常';
+    statusBadge.textContent = t('error');
     statusBadge.classList.add('is-error');
   } else {
-    statusBadge.textContent = '待机中';
+    statusBadge.textContent = t('idle');
   }
 
   btnToggleCapture.classList.toggle('is-active', Boolean(st.capturing));
-  capBtnText.textContent = st.capturing ? '停止本页字幕' : '开启本页实时字幕';
+  capBtnText.textContent = st.capturing ? t('stop') : t('start');
 
   const rmsPct = Math.min(100, Math.round((st.rms || 0) * 800));
   rmsFill.style.width = `${rmsPct}%`;
-  deviceTag.textContent = String(st.deviceUsed || currentConfig?.devicePreference || 'WEBGPU').toUpperCase();
+  deviceTag.textContent = st.deviceUsed === 'native' ? 'CC' : String(st.deviceUsed || currentConfig?.devicePreference || 'WEBGPU').toUpperCase();
 
-  if (st.state === 'loading_model' && st.progress) {
-    const fileNote = st.progress.file ? ` (${st.progress.file.split('/').pop()})` : '';
-    setStatusText(`正在加载 ${String(st.progress.device || 'webgpu').toUpperCase()} 模型：${st.progress.percent || 0}%${fileNote}`);
-  } else if (st.message) {
-    setStatusText(st.message);
-  }
+  const message = statusMessage(st);
+  if (statusText.textContent !== message) setStatusText(message);
 }
 
 function applyCacheStats(stats) {
   if (!stats) return;
-  cacheStatsEl.textContent = `本地翻译缓存：${stats.size || 0} 条 · 命中 ${stats.hits || 0} 次`;
+  cacheStats = stats;
+  cacheStatsEl.textContent = t('stats', stats.size || 0, stats.hits || 0);
 }
 
 async function patchConfig(patch) {
@@ -137,7 +176,7 @@ btnToggleCapture.addEventListener('click', async () => {
     if (currentState?.capturing) {
       const res = await sendBg('BG_STOP_CAPTURE');
       if (!res?.ok) {
-        setStatusText(`停止失败：${res?.error || '未知错误'}`);
+        setStatusText(t('stopFailed', res?.error || t('unknown')));
       } else {
         applyState(res.state);
       }
@@ -146,40 +185,48 @@ btnToggleCapture.addEventListener('click', async () => {
 
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id) {
-      setStatusText('启动失败：未找到当前活动标签页');
+      setStatusText(t('noTab'));
       return;
     }
     if (/^(chrome|edge|about|chrome-extension):/i.test(tab.url || '')) {
-      setStatusText('启动失败：系统内部页面不支持音频采集，请切到视频网页');
+      setStatusText(t('unsupported'));
       return;
     }
 
-    const probe = await sendBg('BG_PROBE_NATIVE', { tabId: tab.id }).catch(() => null);
-    let streamId = '';
-    if (!probe?.available) {
-      // Prepare offscreen first so streamId is consumed immediately on receipt
+    // Try zero-auth direct path (native captions or <video>.captureStream()) first.
+    let res = await sendBg('BG_START_CAPTURE', { tabId: tab.id }).catch((err) => ({ ok: false, error: err?.message || String(err) }));
+    if (!res?.ok && isActiveTabError(res?.error || '')) {
+      // Fallback for sites needing popup-acquired tabCapture streamId
       await sendBg('BG_PREPARE_OFFSCREEN');
       if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
-        streamId = await new Promise((resolve, reject) => {
+        const streamId = await new Promise((resolve, reject) => {
           chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
             if (chrome.runtime.lastError || !id) {
-              reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
+              reject(new Error(chrome.runtime.lastError?.message || t('noAudio')));
             } else {
               resolve(id);
             }
           });
         });
+        res = await sendBg('BG_START_CAPTURE', { tabId: tab.id, streamId });
       }
     }
 
-    const res = await sendBg('BG_START_CAPTURE', { tabId: tab.id, streamId });
     if (!res?.ok) {
-      setStatusText(`启动失败：${res?.error || '未知错误'}`);
+      if (isActiveTabError(res?.error || '')) {
+        setStatusText(t('grant'));
+      } else {
+        setStatusText(t('startFailed', res?.error || t('unknown')));
+      }
     } else {
       applyState(res.state);
     }
   } catch (err) {
-    setStatusText(`操作失败：${err?.message || err}`);
+    if (isActiveTabError(err)) {
+      setStatusText(t('grant'));
+    } else {
+      setStatusText(t('failed', err?.message || err));
+    }
   } finally {
     btnToggleCapture.disabled = false;
     capSpinner.classList.add('hidden');
@@ -190,6 +237,8 @@ btnToggleLock.addEventListener('click', () => {
   patchConfig({ locked: !(currentConfig?.locked) });
 });
 
+selUi.addEventListener('change', () => patchConfig({ uiLang: selUi.value }));
+selTarget.addEventListener('change', () => patchConfig({ targetLang: selTarget.value }));
 selModel.addEventListener('change', () => patchConfig({ modelId: selModel.value }));
 selSourceLang.addEventListener('change', async () => {
   const sourceLang = selSourceLang.value;
@@ -198,7 +247,7 @@ selSourceLang.addEventListener('change', async () => {
   const patch = nextModel !== curModel ? { sourceLang, modelId: nextModel } : { sourceLang };
   await patchConfig(patch);
   if (nextModel !== curModel) {
-    setStatusText('已自动切换多语言模型 Whisper Base');
+    setStatusText(t('autoModel'));
   }
 });
 selSentenceMode.addEventListener('change', () => patchConfig({ sentenceMode: selSentenceMode.value }));
@@ -213,6 +262,7 @@ selProvider.addEventListener('change', () => {
   patchConfig({ translatorProvider: selProvider.value });
 });
 inpOllamaModel.addEventListener('change', () => patchConfig({ ollamaModel: inpOllamaModel.value }));
+chkScaleFullscreen.addEventListener('change', () => patchConfig({ scaleFullscreen: chkScaleFullscreen.checked }));
 rngFont.addEventListener('input', () => {
   const val = Number(rngFont.value);
   valFont.textContent = `${val}px`;
@@ -220,32 +270,32 @@ rngFont.addEventListener('input', () => {
 });
 rngOpacity.addEventListener('input', () => {
   const pct = Number(rngOpacity.value);
-  valOpacity.textContent = `${pct}%`;
-  patchConfig({ bgOpacity: Number((pct / 100).toFixed(2)) });
+  showTransparency(pct);
+  patchConfig({ bgOpacity: (100 - pct) / 100 });
 });
 
 btnTestAsr.addEventListener('click', async () => {
   if (btnTestAsr.disabled) return;
   btnTestAsr.disabled = true;
   testSpinner.classList.remove('hidden');
-  testBtnText.textContent = 'WebGPU 识别测试中…';
+  testBtnText.textContent = t('testing');
   testResultEl.classList.remove('hidden');
-  testResultEl.textContent = '正在加载本地 WebGPU 模型并识别示例英文音频，首次需下载权重请稍候…';
+  testResultEl.textContent = t('testHint');
   try {
     const res = await sendBg('BG_TEST_ASR');
     if (!res?.ok) {
-      testResultEl.textContent = `测试失败：${res?.error || '未知错误'}`;
+      testResultEl.textContent = t('testFailed', res?.error || t('unknown'));
     } else {
       const r = res.result;
-      testResultEl.textContent = `[${String(r.deviceUsed).toUpperCase()} · ASR ${r.asrMs}ms · 译 ${r.translateMs}ms${r.cached ? ' · 缓存' : ''}] 原文：${r.original} ｜ 译文：${r.translated}`;
+      testResultEl.textContent = t('testResult', String(r.deviceUsed).toUpperCase(), r.asrMs, r.translateMs, r.cached ? ' · ' + t('cached') : '', r.original, r.translated);
       applyCacheStats(r.cacheStats);
     }
   } catch (err) {
-    testResultEl.textContent = `测试失败：${err?.message || err}`;
+    testResultEl.textContent = t('testFailed', err?.message || err);
   } finally {
     btnTestAsr.disabled = false;
     testSpinner.classList.add('hidden');
-    testBtnText.textContent = '测试 WebGPU 模型';
+    testBtnText.textContent = t('test');
   }
 });
 
@@ -253,6 +303,8 @@ btnClearCache.addEventListener('click', async () => {
   const res = await sendBg('BG_CLEAR_CACHE');
   if (res?.ok) {
     applyCacheStats(res.stats);
+  } else {
+    setStatusText(res?.error || t('clearFailed'));
   }
 });
 
@@ -261,7 +313,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'POPUP_STATE') {
     applyState(msg.state);
   } else if (msg.type === 'POPUP_CAPTION' && msg.caption) {
-    setStatusText(`最新识别：${msg.caption.original}`);
+    setStatusText(t('latest', msg.caption.original));
   }
 });
 

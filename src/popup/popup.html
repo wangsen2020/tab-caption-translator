@@ -1,92 +1,116 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CapTrans – Live Video Subtitle Translator</title>
+  <title data-i18n="extName">CapTrans</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
   <div class="popup-root">
     <section class="card">
       <div class="card-head">
-        <span class="title">CapTrans · 网页实时字幕</span>
-        <span id="status-badge" class="badge">待机中</span>
+        <span class="title" data-i18n="title"></span>
+        <span id="status-badge" class="badge" data-i18n="idle"></span>
       </div>
       <div class="row">
         <button id="btn-toggle-capture" class="btn btn-primary flex-grow" type="button">
           <span id="cap-spinner" class="spinner hidden" aria-hidden="true"></span>
-          <span id="cap-btn-text">开启本页实时字幕</span>
+          <span id="cap-btn-text" data-i18n="start"></span>
         </button>
-        <button id="btn-toggle-lock" class="btn" type="button">锁定穿透</button>
+        <button id="btn-toggle-lock" class="btn" type="button" data-i18n="lock"></button>
       </div>
       <div class="meter-wrap">
-        <span class="meter-label">音频电平</span>
+        <span class="meter-label" data-i18n="audio"></span>
         <div class="meter-track"><div id="rms-fill" class="meter-fill"></div></div>
         <span id="device-tag" class="device-tag">WEBGPU</span>
       </div>
-      <div id="status-text" class="info-box status-line">点击「开启本页实时字幕」自动捕获当前标签页声音并本地识别。</div>
+      <div id="status-text" class="info-box status-line" role="status" data-i18n="inactive"></div>
     </section>
 
     <section class="card">
       <div class="row">
-        <label class="lbl" for="sel-model">语音模型</label>
-        <select id="sel-model" class="sel flex-grow"></select>
-      </div>
-      <div class="row">
-        <label class="lbl" for="sel-source-lang">源语言</label>
-        <select id="sel-source-lang" class="sel flex-grow"></select>
-        <label class="lbl" for="sel-sentence-mode">断句</label>
-        <select id="sel-sentence-mode" class="sel flex-grow">
-          <option value="sentence">整句合并</option>
-          <option value="realtime">实时逐段</option>
+        <label class="lbl" for="sel-ui-lang" data-i18n="ui"></label>
+        <select id="sel-ui-lang" class="sel flex-grow">
+          <option value="auto" data-i18n="browser"></option>
+          <option value="zh" lang="zh-CN">简体中文</option>
+          <option value="en" lang="en">English</option>
+          <option value="es" lang="es">Español</option>
         </select>
       </div>
+      <div class="row paired">
+        <div><label class="lbl" for="sel-source-lang" data-i18n="source"></label>
+          <select id="sel-source-lang" class="sel"></select></div>
+        <div><label class="lbl" for="sel-target-lang" data-i18n="target"></label>
+          <select id="sel-target-lang" class="sel">
+            <option value="zh-Hans" data-i18n="zhHans"></option>
+            <option value="en" data-i18n="en"></option>
+            <option value="es" data-i18n="es"></option>
+          </select></div>
+      </div>
       <div class="row">
-        <label class="lbl" for="sel-device">后端</label>
+        <label class="lbl" for="sel-model" data-i18n="model"></label>
+        <select id="sel-model" class="sel flex-grow"></select>
+      </div>
+      <div class="row paired">
+        <div><label class="lbl" for="sel-sentence-mode" data-i18n="sentenceLabel"></label>
+        <select id="sel-sentence-mode" class="sel flex-grow">
+          <option value="sentence" data-i18n="sentence"></option>
+          <option value="realtime" data-i18n="realtime"></option>
+        </select></div>
+        <div><label class="lbl" for="sel-device" data-i18n="device"></label>
         <select id="sel-device" class="sel flex-grow">
           <option value="webgpu">WebGPU</option>
           <option value="wasm">CPU (WASM)</option>
-        </select>
-        <label class="lbl" for="sel-mode">显示</label>
+        </select></div>
+      </div>
+      <div class="row paired">
+        <div><label class="lbl" for="sel-mode" data-i18n="mode"></label>
         <select id="sel-mode" class="sel flex-grow">
-          <option value="bilingual">上原下译双语</option>
-          <option value="translated">仅中文译文</option>
-          <option value="original">仅原文</option>
-        </select>
-      </div>
-      <div class="row">
-        <label class="lbl" for="sel-native-mode">字幕源</label>
+          <option value="bilingual" data-i18n="bilingual"></option>
+          <option value="translated" data-i18n="translated"></option>
+          <option value="original" data-i18n="original"></option>
+        </select></div>
+        <div><label class="lbl" for="sel-native-mode" data-i18n="captionSource"></label>
         <select id="sel-native-mode" class="sel flex-grow">
-          <option value="native">原生字幕优先</option>
-          <option value="asr">仅本地WebGPU</option>
-        </select>
-        <label class="lbl" for="sel-autofade">淡出</label>
+          <option value="native" data-i18n="native"></option>
+          <option value="asr" data-i18n="asr"></option>
+        </select></div>
+      </div>
+      <div class="row">
+        <label class="lbl" for="sel-autofade" data-i18n="fade"></label>
         <select id="sel-autofade" class="sel flex-grow">
-          <option value="6">6秒无声淡出</option>
-          <option value="10">10秒无声淡出</option>
-          <option value="0">始终显示</option>
+          <option value="1" data-i18n="seconds"></option>
+          <option value="6" data-i18n="seconds"></option>
+          <option value="10" data-i18n="seconds"></option>
+          <option value="0" data-i18n="always"></option>
         </select>
       </div>
       <div class="row">
-        <label class="lbl" for="sel-provider">翻译引擎</label>
+        <label class="lbl" for="sel-provider" data-i18n="provider"></label>
         <select id="sel-provider" class="sel flex-grow">
-          <option value="auto">自动免费 (Google + Edge)</option>
-          <option value="google">Google 免费翻译</option>
-          <option value="edge">微软 Edge 免费翻译</option>
-          <option value="ollama">本机 Ollama (Qwen3)</option>
+          <option value="auto" data-i18n="autoProvider"></option>
+          <option value="google">Google</option>
+          <option value="edge">Microsoft Edge</option>
+          <option value="ollama" data-i18n="ollama"></option>
         </select>
       </div>
-      <div class="row">
-        <label class="lbl" for="rng-font">字号</label>
+      <div class="row ranges">
+        <label class="lbl" for="rng-font" data-i18n="font"></label>
         <input id="rng-font" class="rng flex-grow" type="range" min="13" max="36" step="1" />
         <span id="val-font" class="val">18px</span>
-        <label class="lbl" for="rng-opacity">底透</label>
-        <input id="rng-opacity" class="rng flex-grow" type="range" min="0" max="90" step="5" />
-        <span id="val-opacity" class="val">58%</span>
+        <label class="lbl" for="rng-opacity" data-i18n="opacity"></label>
+        <input id="rng-opacity" class="rng flex-grow" type="range" min="0" max="100" step="1" />
+        <span id="val-opacity" class="val">42%</span>
+      </div>
+      <div class="row">
+        <label class="fullscreen-option" for="chk-scale-fullscreen">
+          <input id="chk-scale-fullscreen" type="checkbox" />
+          <span data-i18n="scale"></span>
+        </label>
       </div>
       <div id="ollama-row" class="row hidden">
-        <label class="lbl" for="inp-ollama-model">模型</label>
+        <label class="lbl" for="inp-ollama-model" data-i18n="ollamaModel"></label>
         <input id="inp-ollama-model" class="inp flex-grow" type="text" placeholder="qwen3:8b-local" />
       </div>
     </section>
@@ -95,11 +119,11 @@
       <div class="row">
         <button id="btn-test-asr" class="btn btn-primary flex-grow" type="button">
           <span id="test-spinner" class="spinner hidden" aria-hidden="true"></span>
-          <span id="test-btn-text">测试 WebGPU 模型</span>
+          <span id="test-btn-text" data-i18n="test"></span>
         </button>
-        <button id="btn-clear-cache" class="btn" type="button">清空缓存</button>
+        <button id="btn-clear-cache" data-i18n-title="clearTip" data-i18n-aria-label="clearTip" class="btn" type="button" data-i18n="clear"></button>
       </div>
-      <div id="cache-stats" class="info-box status-line">本地翻译缓存：0 条 · 命中 0 次</div>
+      <div id="cache-stats" class="info-box status-line"></div>
       <div id="test-result" class="info-box hidden"></div>
     </section>
   </div>

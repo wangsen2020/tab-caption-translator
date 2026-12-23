@@ -33,6 +33,7 @@ export function extractNativeCaptionText(doc) {
       const tracks = video?.textTracks;
       if (!tracks) continue;
       for (const track of tracks) {
+        if (track && track.label === 'CapTrans') continue;
         if (track && track.mode === 'showing' && track.activeCues && track.activeCues.length > 0) {
           const cues = [];
           for (const cue of track.activeCues) {
@@ -66,6 +67,7 @@ export function hasNativeCaptionSource(doc) {
       const tracks = video?.textTracks;
       if (!tracks) continue;
       for (const track of tracks) {
+        if (track && track.label === 'CapTrans') continue;
         if (track && track.mode === 'showing') return true;
       }
     }
