@@ -1,16 +1,19 @@
 import { pipeline, env } from '@huggingface/transformers';
 import { getModelSpec } from '../core/config.js';
+import { resolveWasmThreadConfig } from '../core/wasm-threads.js';
 
 let envConfigured = false;
+let resolvedThreadCfg = { numThreads: 1, candidates: [1], isolated: false };
 
 export function configureTransformersEnv() {
-  if (envConfigured) return;
+  if (envConfigured) return resolvedThreadCfg;
   envConfigured = true;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
   env.useWasmCache = false;
+  resolvedThreadCfg = resolveWasmThreadConfig();
   if (env.backends?.onnx?.wasm) {
-    env.backends.onnx.wasm.numThreads = 1;
+    env.backends.onnx.wasm.numThreads = resolvedThreadCfg.numThreads;
     env.backends.onnx.wasm.proxy = false;
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
       env.backends.onnx.wasm.wasmPaths = {
@@ -68,10 +71,12 @@ export class AsrEngine {
     this.loadingPromise = null;
     this.queue = Promise.resolve();
     this.webgpuInfo = null;
+    this.wasmThreads = 1;
   }
 
   async ensureLoaded(modelId, devicePreference = 'webgpu', onProgress = null) {
-    configureTransformersEnv();
+    const threadCfg = configureTransformersEnv();
+    this.wasmThreads = threadCfg.numThreads;
 
     if (
       this.transcriber &&
@@ -150,6 +155,27 @@ export class AsrEngine {
           };
         } catch (err) {
           lastErr = err;
+          // If multi-threaded WASM fails to initialize, retry once in single-threaded mode
+          if (dev === 'wasm' && env.backends?.onnx?.wasm && env.backends.onnx.wasm.numThreads > 1) {
+            try {
+              env.backends.onnx.wasm.numThreads = 1;
+              this.wasmThreads = 1;
+              const dtype = spec.dtypeWasm;
+              this.transcriber = await pipeline('automatic-speech-recognition', spec.id, {
+                device: 'wasm',
+                dtype
+              });
+              this.loadedModelId = spec.id;
+              this.loadedDevice = 'wasm';
+              return {
+                modelId: this.loadedModelId,
+                deviceUsed: this.loadedDevice,
+                webgpuInfo: this.webgpuInfo
+              };
+            } catch (retryErr) {
+              lastErr = retryErr;
+            }
+          }
         }
       }
 

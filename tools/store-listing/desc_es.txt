@@ -1,0 +1,18 @@
+CapTrans traduce los subtítulos de videos en tiempo real en Chrome. Puedes leer el texto original, la traducción o ambos a la vez.
+
+Elige tus idiomas
+• La interfaz usa el idioma del navegador de forma predeterminada. También puedes elegir español, inglés o chino simplificado.
+• Elige por separado si quieres traducir los subtítulos al español, al inglés o al chino simplificado. Por ejemplo, puedes mantener los controles en español y ver un video en chino con subtítulos en inglés.
+• Si el audio está en español o chino, selecciona ese idioma de origen para que CapTrans use un modelo multilingüe de Whisper.
+
+Subtítulos dentro del video en X y LinkedIn
+• Pulsa el botón de subtítulos del video que quieras ver. Aunque haya varios videos en pantalla, los subtítulos solo aparecen en el que elegiste. Para cambiar de video, pulsa el botón del otro reproductor.
+• Al repetir un video, retroceder o volver a abrir un video compatible y activar los subtítulos, CapTrans recupera las líneas guardadas en tu dispositivo. Procesa los tramos que faltan mientras los ves.
+• Ajusta el tamaño de la letra y la transparencia del fondo. En pantalla completa se mantiene el tamaño elegido, a menos que actives la ampliación proporcional.
+
+Reconocimiento de voz y traducción
+• CapTrans aprovecha los subtítulos disponibles en YouTube, Bilibili y reproductores HTML5 compatibles. Para reconocer la voz, ejecuta Moonshine o Whisper en tu dispositivo con WebGPU o la CPU. La primera vez se descarga el modelo elegido.
+• La traducción en línea envía el texto de los subtítulos a Google o Microsoft. También puedes conectar un modelo local de Ollama. Si eliges ver solo el original, se omite la traducción. El audio permanece en tu dispositivo.
+• En otras páginas compatibles, usa el panel flotante. Pulsa Alt+Shift+T para activar o detener los subtítulos en la pestaña actual.
+
+El reconocimiento puede tardar unos segundos o cometer errores, sobre todo si hay música de fondo. Los subtítulos guardados pueden repetir esos errores. Al borrar la caché se eliminan las traducciones y los subtítulos sincronizados que se guardaron en el dispositivo. Algunos reproductores integrados y contenidos protegidos pueden impedir el acceso a los subtítulos o al audio.

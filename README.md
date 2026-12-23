@@ -1,6 +1,31 @@
-# Tab Caption Translator (WebGPU)
+# CapTrans · Chrome 网页视频实时双语字幕
 
-> **纯 Chrome MV3 扩展实现网页视频实时语音识别与桌面歌词式翻译字幕** — 无需额外桌面客户端与系统语音包，通过 `chrome.tabCapture` 捕获标签页音频，在 Offscreen Document 中以本地 **WebGPU**（`Moonshine` / `Whisper` + `Transformers.js`）实时转写语音并翻译上屏。
+[Chrome 应用商店](https://chromewebstore.google.com/detail/ijfpfogbpcoojfffemngbaiffigffmdd) · 本地构建版本 **0.9.2**，公开版本以商店为准。
+
+CapTrans 优先使用可读取的原生字幕，也可以在本机通过 Moonshine 或 Whisper 识别语音，支持双语对照、仅原文和仅译文。在线翻译会发送字幕文本，音频留在本机。详见[隐私说明](PRIVACY.md)。
+
+## 0.9.2 本地识别与流式翻译优化
+
+- 配置 `COOP/COEP` 响应头解锁 `SharedArrayBuffer` 多线程 WASM 推理，保留单线程自动回退。
+- 引入前置 `Silero VAD v5`（`~2.2MB`）静音/BGM 过滤，抑制 Whisper/Moonshine 在无语音或背景音乐下的幻觉输出。
+- 将 `ElementAudioCapturer` 迁移至 `AudioWorkletNode`，消除 `ScriptProcessorNode` 废弃警告。
+- 新增运行时 `MemoryGuard` 内存监控，在长时播放达到阈值后自动回收模型以防 OOM。
+- 本地 Ollama 翻译启用 `stream: true` 流式增量上屏，并收紧 `sentence` 模式切段与缓冲等待时间，显著降低首字上屏延迟。
+
+## 0.8.0 三语界面与字幕
+
+- 界面默认跟随浏览器，支持简体中文、英语和西班牙语，其他语言回退到英语。可在弹窗独立切换界面语言。
+- 翻译目标可选简体中文、英语或西班牙语，默认简体中文。切换界面语言会保留翻译目标。仅显示原文时暂停翻译。
+- 音频语言选择中文或西班牙语会自动切换到多语 Whisper Base。使用自动识别时，请为非英语音频选择多语模型。首次使用需要下载模型。
+
+## 0.7.1 视频内字幕
+
+- 在 X 和 LinkedIn 点击视频右上角的字幕按钮。绿色表示正在监听，橙色表示等待播放或连接音频。点击另一条视频的按钮切换，再次点击当前按钮停止。
+- 循环播放、拖动进度条、再次开启同一视频字幕时，可按播放时间复用本地记录。可识别的视频最多共保存 12,000 条字幕。「清空缓存」同时清除文本翻译缓存和视频字幕时间轴。
+- 原文和译文共用字号，可调整背景透明度。「全屏时按比例放大字幕」默认关闭。
+- 首次识别有延迟。音乐、口音和音量会影响结果，缓存会保留误识别。部分受保护的视频或嵌入式播放器可能无法提供音频。
+
+![CapTrans 实际播放器和字幕设置](tools/store-listing/screenshots/shot-3-in-video.jpg)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Manifest: MV3](https://img.shields.io/badge/Chrome-Manifest%20V3-0f766e.svg)](manifest.json)
@@ -15,7 +40,7 @@
 ## 核心特性
 
 1. **纯浏览器捕获标签页音频（不静音透传）**
-   - 点击插件弹窗「开启本页实时字幕」，后台通过 `chrome.tabCapture.getMediaStreamId` 在 `Offscreen Document` 获取标签页真实音频流（无视频 CORS 限制）。
+   - 在支持的 X 和 LinkedIn 播放器上可通过 `captureStream()` 读取所选视频音频。标签页采集模式通过 `chrome.tabCapture.getMediaStreamId` 获取音频流。
    - `AudioContext` 一路透传至扬声器保证视频正常出声，另一路经 `AudioWorklet` 重采样为 `16kHz Mono PCM`。
 
 2. **本地 WebGPU 语音识别（自动回退 CPU WASM）**

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { resolveSourceLangSpec } from './config.js';
 
 export function mapGoogleTargetLang(targetLang) {
@@ -13,6 +14,7 @@ export function languageDisplayName(targetLang) {
   if (lower === 'zh-hant' || lower === 'zh-tw') return 'Traditional Chinese';
   if (lower.startsWith('ja')) return 'Japanese';
   if (lower.startsWith('ko')) return 'Korean';
+  if (lower.startsWith('es')) return 'Spanish';
   if (lower.startsWith('en')) return 'English';
   return targetLang || 'Simplified Chinese';
 }
@@ -20,6 +22,13 @@ export function languageDisplayName(targetLang) {
 export function stripThinkTags(text) {
   return String(text || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+}
+
+export function stripPartialThinkTags(text) {
+  return String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/i, '')
     .trim();
 }
 
@@ -164,9 +173,9 @@ export class EdgeTranslator {
     const now = this.nowFn();
     if (this.token && now < this.tokenExpiresAt) return this.token;
     const res = await this.fetchImpl('https://edge.microsoft.com/translate/auth', { method: 'GET' });
-    if (!res.ok) throw new Error(`Edge auth HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`Edge HTTP ${res.status}`);
     const jwt = (await res.text()).trim();
-    if (!jwt) throw new Error('Edge auth empty token');
+    if (!jwt) throw new Error(t('providerAuth', 'Edge'));
     this.token = jwt;
     this.tokenExpiresAt = now + 8 * 60 * 1000;
     return jwt;
@@ -194,7 +203,7 @@ export class EdgeTranslator {
     }
     const data = await res.json();
     const out = data?.[0]?.translations?.[0]?.text;
-    if (!out) throw new Error('Edge empty translation');
+    if (!out) throw new Error(t('providerError', 'Edge'));
     return out.trim();
   }
 }
@@ -212,9 +221,9 @@ export class GoogleTranslator {
     const res = await this.fetchImpl(url, { method: 'GET' });
     if (!res.ok) throw new Error(`Google HTTP ${res.status}`);
     const data = await res.json();
-    if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error('Google bad payload');
+    if (!Array.isArray(data) || !Array.isArray(data[0])) throw new Error(t('providerError', 'Google'));
     const combined = data[0].map((seg) => (Array.isArray(seg) ? seg[0] : '')).join('').trim();
-    if (!combined) throw new Error('Google empty result');
+    if (!combined) throw new Error(t('providerError', 'Google'));
     return combined;
   }
 }
@@ -224,17 +233,18 @@ export class OllamaTranslator {
     this.fetchImpl = options.fetchImpl || globalThis.fetch.bind(globalThis);
   }
 
-  async translate(text, targetLang, cfg = {}) {
+  async translate(text, targetLang, cfg = {}, options = {}) {
     const endpoint = resolveOllamaChatUrl(cfg.ollamaBaseUrl || 'http://127.0.0.1:11434');
     const model = cfg.ollamaModel || 'qwen3:8b-local';
     const langLabel = languageDisplayName(targetLang);
+    const useStream = typeof options?.onPartial === 'function';
 
-    const res = await this.fetchImpl(endpoint, {
+    const fetchInit = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
-        stream: false,
+        stream: useStream,
         think: false,
         keep_alive: '30m',
         options: { temperature: 0.1, num_predict: 256 },
@@ -246,11 +256,79 @@ export class OllamaTranslator {
           { role: 'user', content: text }
         ]
       })
-    });
+    };
+    if (options?.signal) {
+      fetchInit.signal = options.signal;
+    }
+
+    const res = await this.fetchImpl(endpoint, fetchInit);
     if (!res.ok) throw new Error(`Ollama HTTP ${res.status}`);
+
+    if (useStream && res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let raw = '';
+      let lastEmitted = '';
+
+      const processLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let parsed;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          return;
+        }
+        const delta = parsed?.message?.content;
+        if (typeof delta === 'string' && delta) {
+          raw += delta;
+          const cleaned = stripPartialThinkTags(raw);
+          if (cleaned && cleaned !== lastEmitted) {
+            lastEmitted = cleaned;
+            options.onPartial(cleaned);
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            processLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processLine(buffer);
+        }
+      } catch (err) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        throw err;
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+
+      const cleaned = stripThinkTags(raw);
+      if (!cleaned) throw new Error(t('providerError', 'Ollama'));
+      return cleaned;
+    }
+
     const data = await res.json();
     const cleaned = stripThinkTags(data?.message?.content);
-    if (!cleaned) throw new Error('Ollama returned empty content');
+    if (!cleaned) throw new Error(t('providerError', 'Ollama'));
     return cleaned;
   }
 }
@@ -285,10 +363,14 @@ export class TranslationService {
     return true;
   }
 
-  async translate(text, cfg = {}) {
+  async translate(text, cfg = {}, options = {}) {
     const clean = String(text || '').trim();
     if (!clean) return { text: '', providerUsed: 'none', cached: false };
 
+    // Avoid paraphrasing text already in the explicitly selected language.
+    if (cfg.sourceLang && cfg.sourceLang === (cfg.targetLang || 'zh-Hans').split('-')[0]) {
+      return { text: clean, providerUsed: 'none', cached: false };
+    }
     const key = this.buildKey(clean, cfg);
     const hit = this.cache.get(key);
     if (hit) {
@@ -306,7 +388,7 @@ export class TranslationService {
     } else if (provider === 'edge') {
       translated = await this.edge.translate(clean, targetLang, sourceLang);
     } else if (provider === 'ollama') {
-      translated = await this.ollama.translate(clean, targetLang, cfg);
+      translated = await this.ollama.translate(clean, targetLang, cfg, options);
     } else {
       const candidates = [
         { name: 'google', impl: this.google },
@@ -329,7 +411,7 @@ export class TranslationService {
         }
       }
       if (!translated) {
-        throw new Error(`Auto translate failed (${errors.join('; ')})`);
+        throw new Error(errors.join(' · '));
       }
     }
 

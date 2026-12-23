@@ -1,3 +1,4 @@
+import { setLocale, t, statusMessage } from '../core/i18n.js';
 import {
   BADGE_SIZE,
   DEFAULT_BOX_HEIGHT,
@@ -16,6 +17,16 @@ import {
   extractNativeCaptionText,
   hasNativeCaptionSource
 } from '../core/native-captions.js';
+import { TimelineReader, cueAt, mediaIdentity, timelineKey } from '../core/video-timeline.js';
+import { resolveSelectedVideo, videoScope } from './video-adapters/types.js';
+import { getPlatformAdapter } from './video-adapters/index.js';
+import { InVideoOverlay } from './in-video-overlay.js';
+import { TextTrackFallback } from './text-track-fallback.js';
+import {
+  ElementAudioCapturer,
+  canCaptureVideoElement,
+  encodeFloat32ToInt16Base64
+} from './element-audio-capture.js';
 
 (() => {
   if (globalThis.__TCT_OVERLAY_INSTALLED__) return;
@@ -61,11 +72,12 @@ import {
       transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, opacity 0.16s ease;
       opacity: 0;
     }
+    .tct-video-badge:focus-visible,
     .tct-video-badge.is-visible {
       opacity: 0.86;
       pointer-events: auto;
     }
-    .tct-video-badge.is-visible:hover {
+    .tct-video-badge.is-visible:hover:not(.is-active):not(.is-pending) {
       opacity: 1;
       background: rgba(15, 23, 42, 0.9);
       border-color: rgba(56, 189, 248, 0.85);
@@ -251,7 +263,7 @@ import {
          0 2px 10px rgba(56, 189, 248, 0.45);
     }
     .tct-lines.mode-translated .tct-orig { display: none; }
-    .tct-lines.mode-original .tct-trans { display: none; }
+    .tct-lines.mode-bilingual .duplicate, .tct-lines.mode-original .tct-trans { display: none; }
     .tct-unlock-pill {
       position: fixed;
       right: 14px;
@@ -281,11 +293,9 @@ import {
 
   const resizeTop = document.createElement('div');
   resizeTop.className = 'tct-resize-top';
-  resizeTop.title = '上下拖动调整字幕高度';
 
   const resizeBottom = document.createElement('div');
   resizeBottom.className = 'tct-resize-bottom';
-  resizeBottom.title = '上下拖动调整字幕高度';
 
   const controls = document.createElement('div');
   controls.className = 'tct-controls';
@@ -293,26 +303,23 @@ import {
   const btnMode = document.createElement('button');
   btnMode.className = 'tct-btn';
   btnMode.type = 'button';
-  btnMode.title = '切换双语 / 仅译文 / 仅原文';
-  btnMode.textContent = '语';
+  btnMode.textContent = 'CC';
 
   const btnLock = document.createElement('button');
   btnLock.className = 'tct-btn';
   btnLock.type = 'button';
-  btnLock.title = '锁定鼠标穿透';
-  btnLock.textContent = '锁';
+  btnLock.textContent = '🔒';
 
   const btnClose = document.createElement('button');
   btnClose.className = 'tct-btn';
   btnClose.type = 'button';
-  btnClose.title = '隐藏字幕';
   btnClose.textContent = '×';
 
   controls.append(btnMode, btnLock, btnClose);
 
   const statusBar = document.createElement('div');
   statusBar.className = 'tct-status';
-  statusBar.textContent = 'WebGPU 实时字幕就绪';
+  statusBar.textContent = t('inactive');
 
   const scrollEl = document.createElement('div');
   scrollEl.className = 'tct-scroll';
@@ -322,9 +329,9 @@ import {
 
   const placeholder = document.createElement('div');
   placeholder.className = 'tct-line';
-  placeholder.innerHTML =
-    '<div class="tct-orig">Listening to tab audio via local WebGPU ASR…</div>' +
-    '<div class="tct-trans">正在监听当前网页音频（本地 WebGPU 识别中），播放视频语音即出字幕</div>';
+  const promptLine = document.createElement('div');
+  promptLine.className = 'tct-trans';
+  placeholder.appendChild(promptLine);
   linesEl.appendChild(placeholder);
   scrollEl.appendChild(linesEl);
 
@@ -333,7 +340,17 @@ import {
   const unlockPill = document.createElement('button');
   unlockPill.className = 'tct-unlock-pill';
   unlockPill.type = 'button';
-  unlockPill.textContent = '解锁字幕';
+  function localizeOverlay(preference) {
+    host.lang = setLocale(preference);
+    for (const [el, key] of [[resizeTop, 'resize'], [resizeBottom, 'resize'], [btnMode, 'cycle'],
+      [btnLock, 'lockTip'], [btnClose, 'hide'], [unlockPill, 'unlock']]) {
+      el.title = t(key);
+      el.setAttribute('aria-label', el.title);
+    }
+    unlockPill.textContent = t('unlock');
+    promptLine.textContent = t('placeholder');
+  }
+  localizeOverlay('auto');
 
   shadow.append(style, badgesLayer, box, unlockPill);
 
@@ -375,12 +392,21 @@ import {
     box.style.transform = 'none';
   }
 
+  function getFullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function getVideoRoot() {
+    return platformAdapter && !getFullscreenElement() ? videoScope(document) : document;
+  }
+
   function mountToFullscreenSafeRoot() {
-    const parent = document.fullscreenElement || document.documentElement || document.body;
+    const fsEl = getFullscreenElement();
+    const parent = fsEl || document.documentElement || document.body;
     if (parent && host.parentElement !== parent) {
       parent.appendChild(host);
     }
-    if (!document.fullscreenElement) {
+    if (!fsEl) {
       fsPointerActive = false;
       if (fsIdleTimer) {
         clearTimeout(fsIdleTimer);
@@ -390,6 +416,9 @@ import {
     clampBoxIntoViewport();
     requestAnimationFrame(() => clampBoxIntoViewport());
     scheduleSyncBadges();
+    if (typeof reconcileActiveVideo === 'function') {
+      reconcileActiveVideo();
+    }
   }
 
   let currentConfig = {
@@ -411,6 +440,240 @@ import {
   let lastSentPaused = null;
   let playbackSyncTimer = null;
 
+  // In-video subtitle controller (active only on X / LinkedIn)
+  const platformAdapter = getPlatformAdapter(window.location);
+  const inVideoOverlay = platformAdapter ? new InVideoOverlay() : null;
+  const textTrackFallback = platformAdapter ? new TextTrackFallback() : null;
+  let elementCaptureActive = false;
+  let playbackId = 0;
+  let lastVideoTime = 0;
+
+  const timeline = new TimelineReader(
+    range => chrome.runtime.sendMessage({ type: 'BG_TIMELINE_READ', ...range }),
+    renderTimeline
+  );
+  let visibleCue = null;
+  let mediaId = '';
+  let mediaSrc = '';
+  let seekPreview = null;
+
+  function renderTimeline() {
+    if (!badgeCapturing || !activeVideo || !timeline.key) return;
+    const time = activeVideo.currentTime;
+    timeline.refresh(time);
+    const cue = cueAt(timeline.cues, time);
+    if (cue === visibleCue) return;
+    if (!cue) {
+      inVideoOverlay.clear();
+      textTrackFallback.clear();
+    } else if (textTrackFallback.isActive()) {
+      textTrackFallback.pushCaption({ ...cue, displayMode: currentConfig.displayMode, durationSec: cue.end - time });
+    } else if (inVideoOverlay.isAttached()) {
+      inVideoOverlay.setCaption({ ...cue, replay: true });
+    } else return;
+    visibleCue = cue;
+  }
+
+  function beginPlayback(video) {
+    visibleCue = null;
+    mediaId = mediaIdentity(video, platformAdapter.id);
+    mediaSrc = video?.currentSrc || '';
+    timeline.reset(timelineKey(mediaId, currentConfig));
+    if (video) timeline.refresh(video.currentTime);
+    playbackId = Math.max(playbackId + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
+    lastVideoTime = video?.currentTime || 0;
+    nativeTracker.reset();
+    elementCapturer?.resetSegment();
+    inVideoOverlay.clear();
+    textTrackFallback.clear();
+  }
+  const elementCapturer = platformAdapter
+    ? new ElementAudioCapturer({
+        onRms: ({ rms, speaking }) => {
+          chrome.runtime.sendMessage({ type: 'BG_ELEMENT_RMS', rms, speaking }).catch(() => {});
+        },
+        cachedAt: time => cueAt(timeline.cues, time),
+        onSegment: (float32Seg, end = activeVideo?.currentTime) => {
+          if (!activeVideo || !Number.isFinite(end)) return;
+          const start = Math.max(0, end - float32Seg.length / 16000 * activeVideo.playbackRate);
+          const range = timeline.key ? { key: timeline.key, start, end } : null;
+          const pcmBase64 = encodeFloat32ToInt16Base64(float32Seg);
+          if (!pcmBase64) return;
+          chrome.runtime
+            .sendMessage({ type: 'BG_ELEMENT_AUDIO_SEGMENT', pcmBase64, playbackId, timeline: range })
+            .catch(() => {});
+        }
+      })
+    : null;
+  let activeVideo = null;
+  let preferredVideo = null;
+  let selectedMediaId = '';
+  let switchingVideo = false;
+  const identifyVideo = video => mediaIdentity(video, platformAdapter?.id);
+  function selectVideo(video) {
+    preferredVideo = video;
+    selectedMediaId = video ? identifyVideo(video) : '';
+  }
+  let manualSubtitleTrigger = false;
+  const visibleRatios = new Map();
+  const observedVideos = new Set();
+  const videoIntersectionObserver =
+    platformAdapter && typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              const target = entry.target;
+              if (!target || target.tagName !== 'VIDEO') continue;
+              visibleRatios.set(target, entry.isIntersecting ? entry.intersectionRatio : 0);
+            }
+            reconcileActiveVideo();
+          },
+          { threshold: [0, 0.15, 0.25, 0.5, 0.75, 1] }
+        )
+      : null;
+
+  function syncObservedVideos() {
+    if (!platformAdapter || !videoIntersectionObserver) return;
+    const current = new Set(getVideoRoot().querySelectorAll('video'));
+    for (const v of current) {
+      if (!observedVideos.has(v)) {
+        observedVideos.add(v);
+        try {
+          videoIntersectionObserver.observe(v);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const v of Array.from(observedVideos)) {
+      if (!current.has(v) || !v.isConnected) {
+        observedVideos.delete(v);
+        visibleRatios.delete(v);
+        try {
+          videoIntersectionObserver.unobserve(v);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function detachInVideoSubtitles() {
+    timeline.reset('');
+    visibleCue = null;
+    seekPreview = null;
+    if (inVideoOverlay) inVideoOverlay.detach();
+    if (textTrackFallback) textTrackFallback.detach();
+    if (elementCapturer && !elementCaptureActive) elementCapturer.stop();
+    else if (elementCapturer) elementCapturer.detachVideo(false);
+    activeVideo = null;
+  }
+
+  function isControlsVisibleForVideo(video, containerRect) {
+    if (!video || video.paused || video.ended) return true;
+    if (!pointerPos.inside) return false;
+    const rect =
+      containerRect ||
+      (typeof video.getBoundingClientRect === 'function' ? video.getBoundingClientRect() : null);
+    return isPointInRect(pointerPos.x, pointerPos.y, rect);
+  }
+
+  function reconcileActiveVideo() {
+    if (!platformAdapter || !inVideoOverlay || !textTrackFallback) return;
+    if (badgePendingAuth && inVideoOverlay.isAttached()) {
+      return;
+    }
+    if (!badgeCapturing) {
+      detachInVideoSubtitles();
+      return;
+    }
+
+    syncObservedVideos();
+    const fsEl = getFullscreenElement();
+    const root = getVideoRoot();
+    const pinned = Boolean(preferredVideo || selectedMediaId);
+    let nextVideo = pinned
+      ? resolveSelectedVideo(root, preferredVideo, selectedMediaId, identifyVideo, fsEl)
+      : platformAdapter.findActiveVideo(root, {
+          manualTrigger: Boolean(badgeCapturing || manualSubtitleTrigger),
+          visibleRatios,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          fullscreenElement: fsEl
+        });
+
+    if (pinned && nextVideo) {
+      preferredVideo = nextVideo;
+      if (!selectedMediaId) selectedMediaId = identifyVideo(nextVideo);
+      if (!isEligibleVideoRect(nextVideo.getBoundingClientRect(), window.innerWidth, window.innerHeight)) nextVideo = null;
+    }
+    if (!pinned && !nextVideo && seekPreview?.paused && !seekPreview.ended && root.contains(seekPreview) &&
+        isVideoAllowedInFullscreen(seekPreview, fsEl) && isEligibleVideoRect(seekPreview.getBoundingClientRect(),
+          window.innerWidth, window.innerHeight)) nextVideo = seekPreview;
+    if (nextVideo !== seekPreview || !nextVideo?.paused) seekPreview = null;
+    // Popup and keyboard starts also belong to the first selected player.
+    if (!pinned && nextVideo) selectVideo(nextVideo);
+    if (nextVideo !== activeVideo) {
+      inVideoOverlay.detach();
+      textTrackFallback.detach();
+      if (elementCapturer) elementCapturer.detachVideo(false);
+      activeVideo = nextVideo;
+      beginPlayback(nextVideo);
+      updateBadgesAppearance();
+    }
+
+    if (!activeVideo) {
+      inVideoOverlay.detach();
+      textTrackFallback.detach();
+      if (elementCapturer) elementCapturer.detachVideo(false);
+      if (!badgePendingAuth) {
+        box.classList.add('is-hidden');
+        unlockPill.classList.remove('is-visible');
+      }
+      return;
+    }
+
+    if (elementCaptureActive && elementCapturer && !activeVideo.paused) {
+      elementCapturer.attachVideo(activeVideo, currentConfig);
+    }
+
+    if (fsEl === activeVideo) {
+      inVideoOverlay.detach();
+      box.classList.add('is-hidden');
+      unlockPill.classList.remove('is-visible');
+      if (!textTrackFallback.isActive()) visibleCue = null;
+      textTrackFallback.attach(activeVideo, currentConfig.targetLang);
+      renderTimeline();
+      return;
+    }
+
+    // X can return a feed ancestor outside the browser's fullscreen top layer.
+    const container = fsEl || platformAdapter.getContainer(activeVideo);
+    if (container) {
+      textTrackFallback.detach();
+      const containerRect =
+        typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
+      const controlsVisible = isControlsVisibleForVideo(activeVideo, containerRect);
+      const bottomOffset = platformAdapter.getBottomOffset(activeVideo, {
+        isFullscreen: Boolean(fsEl),
+        controlsVisible,
+        containerRect
+      });
+      if (!inVideoOverlay.isAttached()) visibleCue = null;
+      inVideoOverlay.attach(activeVideo, container, bottomOffset);
+      inVideoOverlay.setConfig(currentConfig);
+      inVideoOverlay.setVisible(true);
+      renderTimeline();
+      box.classList.add('is-hidden');
+      unlockPill.classList.remove('is-visible');
+    } else {
+      inVideoOverlay.detach();
+      textTrackFallback.detach();
+      box.classList.remove('is-hidden');
+      clampBoxIntoViewport();
+    }
+  }
+
   // Video top-right badge manager (X, LinkedIn, Facebook, and injected pages)
   const badgeMap = new Map();
   let badgeSyncScheduled = false;
@@ -426,22 +689,66 @@ import {
     '<path d="M6 16h7"></path><path d="M16 16h2"></path>' +
     '</svg>';
 
-  function applyBadgeVisual(btn) {
-    btn.classList.toggle('is-active', badgeCapturing);
-    btn.classList.toggle('is-pending', !badgeCapturing && badgePendingAuth);
-    if (badgeCapturing) {
-      btn.title = '实时翻译字幕监听中（点击停止）';
-    } else if (badgePendingAuth) {
-      btn.title = '首次监听需授权：请点击浏览器右上角插件图标或按 Alt+Shift+T';
+  function ownsBadge(video) {
+    return badgeCapturing && video === (preferredVideo || activeVideo) &&
+      (!selectedMediaId || identifyVideo(video) === selectedMediaId);
+  }
+
+  function applyBadgeVisual(btn, video) {
+    const enabled = ownsBadge(video);
+    const pending = badgePendingAuth && video === preferredVideo;
+    const waiting = enabled && (video.paused || video.ended || (elementCaptureActive &&
+      !elementCapturer?.isConnectedTo(video) && !visibleCue));
+    btn.classList.toggle('is-active', enabled && !waiting);
+    btn.classList.toggle('is-pending', pending || waiting);
+    btn.setAttribute('aria-pressed', String(enabled));
+    if (waiting) {
+      btn.title = video.paused || video.ended ? t('waitPlay') : t('waitAudio');
+    } else if (enabled) {
+      btn.title = t('badgeOn');
+    } else if (pending) {
+      btn.title = t('grant');
     } else {
-      btn.title = '开启实时翻译字幕';
+      btn.title = t('badgeOff');
     }
+    btn.setAttribute('aria-label', btn.title);
   }
 
   function updateBadgesAppearance() {
-    for (const btn of badgeMap.values()) {
-      applyBadgeVisual(btn);
+    for (const [video, btn] of badgeMap) {
+      applyBadgeVisual(btn, video);
     }
+  }
+
+  function isInVideoModeActive() {
+    return Boolean(
+      platformAdapter &&
+        ((inVideoOverlay && inVideoOverlay.isAttached()) || (textTrackFallback && textTrackFallback.isActive()))
+    );
+  }
+
+  function showInVideoPrompt(video, text) {
+    if (!platformAdapter || !inVideoOverlay) return false;
+    const targetVideo = video || activeVideo || preferredVideo;
+    if (!targetVideo) return false;
+    const fsEl = getFullscreenElement();
+    if (fsEl === targetVideo || !isVideoAllowedInFullscreen(targetVideo, fsEl)) return false;
+    const container = fsEl || platformAdapter.getContainer(targetVideo);
+    if (!container) return false;
+    const containerRect =
+      typeof container.getBoundingClientRect === 'function' ? container.getBoundingClientRect() : null;
+    const bottomOffset = platformAdapter.getBottomOffset(targetVideo, {
+      isFullscreen: Boolean(fsEl),
+      controlsVisible: true,
+      containerRect
+    });
+    inVideoOverlay.attach(targetVideo, container, bottomOffset);
+    inVideoOverlay.setConfig(currentConfig);
+    inVideoOverlay.setVisible(true);
+    inVideoOverlay.setStatus(text);
+    box.classList.add('is-hidden');
+    unlockPill.classList.remove('is-visible');
+    return true;
   }
 
   function createBadgeButton(video) {
@@ -449,7 +756,7 @@ import {
     btn.className = 'tct-video-badge';
     btn.type = 'button';
     btn.innerHTML = BADGE_SVG;
-    applyBadgeVisual(btn);
+    applyBadgeVisual(btn, video);
 
     btn.addEventListener('mouseenter', () => {
       hoveredBadgeVideo = video;
@@ -472,30 +779,47 @@ import {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      chrome.runtime.sendMessage({ type: 'BG_VIDEO_ICON_TOGGLE' }, (res) => {
-        if (chrome.runtime.lastError) return;
+      if (switchingVideo) return;
+      const stop = ownsBadge(video);
+      switchingVideo = true;
+      if (!stop) {
+        selectVideo(video);
+        manualSubtitleTrigger = true;
+      }
+      chrome.runtime.sendMessage({
+        type: 'BG_VIDEO_ICON_TOGGLE', stop, mediaId: selectedMediaId
+      }, (res) => {
+        switchingVideo = false;
+        if (chrome.runtime.lastError) { hideAndClear(); return; }
         if (!res) return;
         if (!res.ok && res.code === 'NEEDS_ACTIVE_TAB') {
           badgeCapturing = false;
           badgePendingAuth = true;
-          box.classList.remove('is-hidden');
-          clampBoxIntoViewport();
-          statusBar.classList.remove('is-empty');
-          statusBar.textContent = res.error || '首次监听此页需授权：请点右上角插件图标或按 Alt+Shift+T';
+          const prompt = res.error || t('grant');
+          if (!showInVideoPrompt(video, prompt)) {
+            box.classList.remove('is-hidden');
+            clampBoxIntoViewport();
+            statusBar.classList.remove('is-empty');
+            statusBar.textContent = prompt;
+          }
           updateBadgesAppearance();
         } else if (res.ok) {
           badgePendingAuth = false;
           badgeCapturing = Boolean(res.state?.capturing);
           if (res.action === 'stopped') {
+            hideAndClear();
             statusBar.classList.remove('is-empty');
-            statusBar.textContent = '已停止监听';
+            statusBar.textContent = t('stopped');
           }
           updateBadgesAppearance();
         } else if (res.error) {
-          box.classList.remove('is-hidden');
-          clampBoxIntoViewport();
-          statusBar.classList.remove('is-empty');
-          statusBar.textContent = `异常: ${res.error}`;
+          const errText = t('failed', res.error);
+          if (!showInVideoPrompt(video, errText)) {
+            box.classList.remove('is-hidden');
+            clampBoxIntoViewport();
+            statusBar.classList.remove('is-empty');
+            statusBar.textContent = errText;
+          }
         }
       });
     });
@@ -514,8 +838,16 @@ import {
 
   function syncVideoBadges() {
     badgeSyncScheduled = false;
-    const fsEl = document.fullscreenElement || null;
-    const videos = Array.from(document.querySelectorAll('video'));
+    if (!chrome.runtime?.id) {
+      // Extension reload invalidates old content scripts; never leave a working-looking badge.
+      if (host.isConnected) { hideAndClear(); host.remove(); }
+      return;
+    }
+    const fsEl = getFullscreenElement();
+    const root = getVideoRoot();
+    const parent = fsEl || (root === document ? document.documentElement : root);
+    if (host.parentElement !== parent) parent.appendChild(host);
+    const videos = Array.from(root.querySelectorAll('video'));
     const seen = new Set();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -526,6 +858,7 @@ import {
       const rect = video.getBoundingClientRect();
       if (!isEligibleVideoRect(rect, vw, vh)) continue;
 
+      if (!fsEl) inVideoOverlay?.rememberInlineSize(video, rect);
       seen.add(video);
       let btn = badgeMap.get(video);
       if (!btn) {
@@ -533,6 +866,7 @@ import {
         badgeMap.set(video, btn);
         badgesLayer.appendChild(btn);
       }
+      applyBadgeVisual(btn, video);
       const pos = computeVideoBadgeRect(rect, vw, vh);
       btn.style.left = `${pos.left}px`;
       btn.style.top = `${pos.top}px`;
@@ -563,8 +897,21 @@ import {
   }
 
   mountToFullscreenSafeRoot();
+  if (elementCapturer) {
+    const resumeAudio = () => elementCapturer.resumeIfSuspended();
+    document.addEventListener('pointerdown', resumeAudio, { capture: true, passive: true });
+    document.addEventListener('keydown', resumeAudio, true);
+  }
   document.addEventListener('fullscreenchange', mountToFullscreenSafeRoot);
-  document.addEventListener('scroll', scheduleSyncBadges, { capture: true, passive: true });
+  document.addEventListener('webkitfullscreenchange', mountToFullscreenSafeRoot);
+  document.addEventListener(
+    'scroll',
+    () => {
+      scheduleSyncBadges();
+      if (platformAdapter) reconcileActiveVideo();
+    },
+    { capture: true, passive: true }
+  );
   document.addEventListener(
     'pointermove',
     (e) => {
@@ -579,6 +926,20 @@ import {
         }, 2500);
       }
       scheduleSyncBadges();
+      if (platformAdapter && badgeCapturing && inVideoOverlay?.isAttached()) {
+        const container = inVideoOverlay.getAttachedContainer();
+        const cRect =
+          container && typeof container.getBoundingClientRect === 'function'
+            ? container.getBoundingClientRect()
+            : null;
+        inVideoOverlay.setBottomOffset(
+          platformAdapter.getBottomOffset(activeVideo, {
+            isFullscreen: Boolean(getFullscreenElement()),
+            controlsVisible: isControlsVisibleForVideo(activeVideo, cRect),
+            containerRect: cRect
+          })
+        );
+      }
     },
     { capture: true, passive: true }
   );
@@ -591,6 +952,20 @@ import {
       fsIdleTimer = null;
     }
     scheduleSyncBadges();
+    if (platformAdapter && badgeCapturing && inVideoOverlay?.isAttached()) {
+      const container = inVideoOverlay.getAttachedContainer();
+      const cRect =
+        container && typeof container.getBoundingClientRect === 'function'
+          ? container.getBoundingClientRect()
+          : null;
+      inVideoOverlay.setBottomOffset(
+        platformAdapter.getBottomOffset(activeVideo, {
+          isFullscreen: Boolean(getFullscreenElement()),
+          controlsVisible: isControlsVisibleForVideo(activeVideo, cRect),
+          containerRect: cRect
+        })
+      );
+    }
   });
   window.addEventListener('blur', () => {
     pointerPos.inside = false;
@@ -607,6 +982,9 @@ import {
     () => {
       clampBoxIntoViewport();
       scheduleSyncBadges();
+      if (platformAdapter && inVideoOverlay?.isAttached()) {
+        reconcileActiveVideo();
+      }
     },
     { passive: true }
   );
@@ -634,14 +1012,55 @@ import {
     scheduleAutoFade();
   }
 
+  function probeNativeCaptionState() {
+    if (platformAdapter && typeof platformAdapter.getNativeTrack === 'function') {
+      const targetVideo =
+        preferredVideo || activeVideo ||
+        platformAdapter.findActiveVideo(getVideoRoot(), {
+          manualTrigger: true,
+          preferredVideo,
+          visibleRatios,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          fullscreenElement: getFullscreenElement()
+        });
+      if (targetVideo) {
+        const res = platformAdapter.getNativeTrack(targetVideo);
+        return res;
+      }
+      return { available: false };
+    }
+    const extracted = extractNativeCaptionText(getVideoRoot());
+    return {
+      available: hasNativeCaptionSource(getVideoRoot()),
+      track: null,
+      text: extracted.text,
+      source: extracted.source
+    };
+  }
+
   function checkAndEmitNativeCaption() {
-    if (!nativeWatchActive) return;
-    const extracted = extractNativeCaptionText(document);
+    if (!nativeWatchActive || (activeVideo && cueAt(timeline.cues, activeVideo.currentTime))) return;
+    let range = null;
+    let extracted = { text: '', source: '' };
+    if (platformAdapter && typeof platformAdapter.getNativeTrack === 'function' && activeVideo) {
+      const trackRes = platformAdapter.getNativeTrack(activeVideo);
+      if (trackRes?.text) {
+        extracted = { text: trackRes.text, source: trackRes.source || 'native' };
+        const cue = trackRes.track?.activeCues?.[0];
+        if (cue && timeline.key) range = { key: timeline.key, start: cue.startTime, end: cue.endTime };
+      }
+    }
+    if (!extracted.text && !platformAdapter) {
+      extracted = extractNativeCaptionText(getVideoRoot());
+    }
     const accepted = nativeTracker.accept(extracted.text);
     if (accepted) {
       chrome.runtime
         .sendMessage({
           type: 'BG_NATIVE_CAPTION',
+          timeline: range,
+          playbackId,
           original: accepted,
           source: extracted.source || 'native'
         })
@@ -668,8 +1087,8 @@ import {
 
   function syncPagePlayback() {
     playbackSyncTimer = null;
-    if (!badgeCapturing || nativeWatchActive) return;
-    const state = computePagePlaybackState(document.querySelectorAll('video'));
+    if (!badgeCapturing || nativeWatchActive || elementCaptureActive) return;
+    const state = computePagePlaybackState(getVideoRoot().querySelectorAll('video'));
     const paused = state.hasVideos ? !state.anyAudiblePlaying : false;
     if (paused !== lastSentPaused) {
       lastSentPaused = paused;
@@ -684,6 +1103,10 @@ import {
 
   const domObserver = new MutationObserver(() => {
     scheduleSyncBadges();
+    if (platformAdapter) {
+      syncObservedVideos();
+      reconcileActiveVideo();
+    }
     if (nativeWatchActive) {
       checkAndEmitNativeCaption();
     }
@@ -691,9 +1114,32 @@ import {
   if (document.documentElement) {
     domObserver.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
   }
+  if (platformAdapter) {
+    // Native loop does not emit ended. Some MSE players rewind without seeking.
+    const trackPlayback = ({ target, type }) => {
+      if (!badgeCapturing || target.tagName !== 'VIDEO') return;
+      if ((type === 'seeking' || type === 'seeked') && target.paused) {
+        seekPreview = target;
+        reconcileActiveVideo();
+      }
+      if (target !== activeVideo) return;
+      if (type === 'seeking' || type === 'emptied' || target.currentTime < lastVideoTime - 0.15 ||
+          mediaSrc !== target.currentSrc || (!mediaId && type === 'loadedmetadata')) {
+        beginPlayback(target);
+      }
+      lastVideoTime = target.currentTime;
+      renderTimeline();
+    };
+    for (const event of ['seeking', 'seeked', 'emptied', 'loadedmetadata', 'timeupdate']) {
+      document.addEventListener(event, trackPlayback, true);
+    }
+  }
   const onVideoMediaEvent = (e) => {
     if (e.target && e.target.tagName === 'VIDEO') {
       schedulePlaybackSync();
+      if (platformAdapter) {
+        reconcileActiveVideo();
+      }
     }
   };
   for (const evt of ['play', 'playing', 'pause', 'ended', 'volumechange']) {
@@ -701,21 +1147,59 @@ import {
   }
   setInterval(syncVideoBadges, 1000);
   syncVideoBadges();
+  if (platformAdapter) {
+    syncObservedVideos();
+  }
 
   chrome.runtime?.sendMessage?.({ type: 'BG_GET_TAB_STATUS' }, (res) => {
     if (chrome.runtime.lastError || !res?.ok) return;
-    badgeCapturing = Boolean(res.capturing);
+    if (badgeCapturing || switchingVideo) return;
+    if (!res.capturing) {
+      localizeOverlay(res.config?.uiLang);
+      updateBadgesAppearance();
+      return;
+    }
+    selectedMediaId = res.mediaId || '';
+    badgeCapturing = true;
+    applyConfig(res.config);
+    elementCaptureActive = res.captureMode === 'element';
+    reconcileActiveVideo();
+    if (res.captureMode === 'native') startNativeWatch();
     updateBadgesAppearance();
+  });
+
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    const changed = changes.tct_config_v1;
+    if (area === 'local' && changed && changed.oldValue?.uiLang !== changed.newValue?.uiLang) {
+      localizeOverlay(changed.newValue?.uiLang);
+      updateBadgesAppearance();
+    }
   });
 
   function applyConfig(cfg) {
     if (!cfg) return;
+    if (cfg.uiLang !== currentConfig.uiLang) {
+      localizeOverlay(cfg.uiLang);
+      updateBadgesAppearance();
+    }
+    if (cfg.targetLang !== currentConfig.targetLang || cfg.sourceLang !== currentConfig.sourceLang) clearLines();
     currentConfig = { ...currentConfig, ...cfg, maxLines: Math.max(currentConfig.maxLines || 20, cfg.maxLines || 20) };
     box.style.setProperty('--tct-font-size', `${currentConfig.fontSize || 18}px`);
     box.style.setProperty('--tct-bg-opacity', String(currentConfig.bgOpacity ?? 0.58));
     linesEl.className = `tct-lines mode-${currentConfig.displayMode || 'bilingual'}`;
     box.classList.toggle('is-locked', Boolean(currentConfig.locked));
-    unlockPill.classList.toggle('is-visible', Boolean(currentConfig.locked) && !box.classList.contains('is-hidden'));
+    unlockPill.classList.toggle(
+      'is-visible',
+      Boolean(currentConfig.locked) && !box.classList.contains('is-hidden') && !isInVideoModeActive()
+    );
+    if (inVideoOverlay) {
+      inVideoOverlay.setConfig(currentConfig);
+    }
+    if (textTrackFallback?.isActive() && activeVideo) textTrackFallback.attach(activeVideo, currentConfig.targetLang);
+    if (elementCapturer) {
+      elementCapturer.updateConfig(currentConfig);
+    }
+    if (activeVideo && timelineKey(mediaId, currentConfig) !== timeline.key) beginPlayback(activeVideo);
     trimItems();
     scheduleAutoFade();
   }
@@ -723,10 +1207,17 @@ import {
   function clearLines() {
     items.length = 0;
     renderLines();
+    if (inVideoOverlay) inVideoOverlay.clear();
+    if (textTrackFallback) textTrackFallback.clear();
   }
 
   function hideAndClear() {
     stopNativeWatch();
+    selectVideo(null);
+    elementCaptureActive = false;
+    if (elementCapturer) elementCapturer.stop();
+    manualSubtitleTrigger = false;
+    detachInVideoSubtitles();
     lastSentPaused = null;
     if (fadeTimer) {
       clearTimeout(fadeTimer);
@@ -763,7 +1254,7 @@ import {
       orig.className = 'tct-orig';
       orig.textContent = item.original || '';
       const trans = document.createElement('div');
-      trans.className = 'tct-trans';
+      trans.className = item.translated === item.original ? 'tct-trans duplicate' : 'tct-trans';
       trans.textContent = item.translated || '';
       row.append(orig, trans);
       linesEl.appendChild(row);
@@ -773,48 +1264,59 @@ import {
 
   function applyStatus(st) {
     if (!st) return;
-    if (st.state === 'loading_model' && st.progress) {
+    if (visibleCue && (st.state === 'loading_model' || st.state === 'listening')) return;
+    if (st.state === 'loading_model' || st.state === 'listening') {
       badgeCapturing = true;
       badgePendingAuth = false;
-      box.classList.remove('is-hidden');
-      clampBoxIntoViewport();
-      statusBar.classList.remove('is-empty');
-      statusBar.textContent = `加载 ${st.progress.device?.toUpperCase() || 'WebGPU'} 模型：${st.progress.percent || 0}%`;
-      revealAndResetFade();
-    } else if (st.state === 'loading_model') {
-      badgeCapturing = true;
-      badgePendingAuth = false;
-      box.classList.remove('is-hidden');
-      clampBoxIntoViewport();
-      statusBar.classList.remove('is-empty');
-      statusBar.textContent = st.message || '正在加载 WebGPU 模型…';
-      revealAndResetFade();
-    } else if (st.state === 'listening') {
-      badgeCapturing = true;
-      badgePendingAuth = false;
-      box.classList.remove('is-hidden');
-      clampBoxIntoViewport();
-      statusBar.classList.remove('is-empty');
-      statusBar.textContent =
-        st.deviceUsed === 'native'
-          ? '原生字幕直译中 (零GPU)'
-          : `本地 ${String(st.deviceUsed || 'webgpu').toUpperCase()} 识别中`;
-      revealAndResetFade();
+      if (platformAdapter) reconcileActiveVideo();
+      if (platformAdapter && !activeVideo && (preferredVideo || selectedMediaId)) return updateBadgesAppearance();
+    }
+    if (st.state === 'loading_model' || st.state === 'listening') {
+      const statusText = statusMessage(st);
+      if (inVideoOverlay?.isAttached()) {
+        box.classList.add('is-hidden');
+        if (st.state === 'loading_model') inVideoOverlay.setStatus(statusText);
+        else inVideoOverlay.showListening(statusText);
+      } else if (textTrackFallback?.isActive()) {
+        box.classList.add('is-hidden');
+      } else {
+        box.classList.remove('is-hidden');
+        clampBoxIntoViewport();
+        statusBar.classList.remove('is-empty');
+        statusBar.textContent = statusText;
+        revealAndResetFade();
+      }
     } else if (st.state === 'error') {
       badgeCapturing = false;
       lastSentPaused = null;
-      box.classList.remove('is-hidden');
-      clampBoxIntoViewport();
-      statusBar.classList.remove('is-empty');
-      statusBar.textContent = `异常: ${st.message || ''}`;
-      revealAndResetFade();
+      const statusText = statusMessage(st);
+      if (inVideoOverlay?.isAttached()) {
+        box.classList.add('is-hidden');
+        inVideoOverlay.setStatus(statusText);
+      } else if (!showInVideoPrompt(activeVideo || preferredVideo, statusText)) {
+        detachInVideoSubtitles();
+        box.classList.remove('is-hidden');
+        clampBoxIntoViewport();
+        statusBar.classList.remove('is-empty');
+        statusBar.textContent = statusText;
+        revealAndResetFade();
+      }
     } else if (st.state === 'idle') {
+      if (!switchingVideo) selectVideo(null);
       badgeCapturing = false;
+      elementCaptureActive = false;
+      if (elementCapturer) elementCapturer.stop();
+      manualSubtitleTrigger = false;
       lastSentPaused = null;
       stopNativeWatch();
+      detachInVideoSubtitles();
       statusBar.classList.remove('is-empty');
-      statusBar.textContent = st.message || '已停止监听';
+      statusBar.textContent = t('stopped');
       box.classList.remove('is-faded');
+      if (platformAdapter) {
+        box.classList.add('is-hidden');
+        unlockPill.classList.remove('is-visible');
+      }
       if (fadeTimer) {
         clearTimeout(fadeTimer);
         fadeTimer = null;
@@ -823,8 +1325,43 @@ import {
     updateBadgesAppearance();
   }
 
+  let latestSequence = 0;
+  let latestFinalSequence = 0;
   function addCaption(cap) {
     if (!cap || !cap.original) return;
+    if (platformAdapter) {
+      if (cap.playbackId && cap.playbackId !== playbackId) return;
+      if (activeVideo && cueAt(timeline.cues, activeVideo.currentTime)) return;
+      if (!badgeCapturing || (cap.isInterim && !cap.translated && currentConfig.displayMode === 'translated')) return;
+      if (Number.isFinite(cap.sequence)) {
+        if (cap.sequence < latestSequence) return;
+        if (cap.sequence === latestSequence) {
+          if (latestFinalSequence === cap.sequence) return;
+          if (cap.isInterim && !cap.isStreamingDelta) return;
+        }
+        latestSequence = cap.sequence;
+        if (!cap.isInterim) latestFinalSequence = cap.sequence;
+      }
+      reconcileActiveVideo();
+      if (!activeVideo || (cap.playbackId && cap.playbackId !== playbackId)) return;
+      if (textTrackFallback?.isActive()) {
+        textTrackFallback.pushCaption({
+          original: cap.original,
+          translated: cap.translated || '',
+          displayMode: currentConfig.displayMode || 'bilingual'
+        });
+        return;
+      }
+      if (inVideoOverlay?.isAttached()) {
+        inVideoOverlay.setCaption({
+          original: cap.original,
+          translated: cap.translated || '',
+          isRevision: cap.isRevision,
+          previousText: cap.previousText
+        });
+        return;
+      }
+    }
     box.classList.remove('is-hidden');
     clampBoxIntoViewport();
     revealAndResetFade();
@@ -980,12 +1517,12 @@ import {
       return false;
     }
     if (msg.type === 'TCT_PROBE_NATIVE_CAPTIONS') {
-      const extracted = extractNativeCaptionText(document);
+      const probe = probeNativeCaptionState();
       sendResponse({
         ok: true,
-        available: hasNativeCaptionSource(document),
-        text: extracted.text,
-        source: extracted.source
+        available: Boolean(probe.available),
+        text: probe.text,
+        source: probe.source
       });
       return false;
     }
@@ -999,6 +1536,43 @@ import {
       sendResponse({ ok: true });
       return false;
     }
+    if (msg.type === 'TCT_CAN_ELEMENT_CAPTURE') {
+      const target =
+        preferredVideo ||
+        activeVideo ||
+        (platformAdapter
+          ? platformAdapter.findActiveVideo(getVideoRoot(), {
+              manualTrigger: true,
+              preferredVideo,
+              visibleRatios,
+              viewportWidth: window.innerWidth,
+              viewportHeight: window.innerHeight,
+              fullscreenElement: getFullscreenElement()
+            })
+          : null) ||
+        getVideoRoot().querySelector('video');
+      sendResponse({
+        ok: true,
+        available: Boolean(platformAdapter && elementCapturer && canCaptureVideoElement(target))
+      });
+      return false;
+    }
+    if (msg.type === 'TCT_START_ELEMENT_CAPTURE') {
+      if (msg.config) applyConfig(msg.config);
+      elementCaptureActive = true;
+      badgePendingAuth = false;
+      badgeCapturing = true;
+      manualSubtitleTrigger = true;
+      reconcileActiveVideo();
+      sendResponse({ ok: true, attached: Boolean(elementCapturer?.getAttachedVideo()) });
+      return false;
+    }
+    if (msg.type === 'TCT_STOP_ELEMENT_CAPTURE') {
+      elementCaptureActive = false;
+      if (elementCapturer) elementCapturer.stop();
+      sendResponse({ ok: true });
+      return false;
+    }
     if (msg.type === 'TCT_INIT') {
       if (msg.reset) {
         clearLines();
@@ -1006,12 +1580,23 @@ import {
       badgePendingAuth = false;
       badgeCapturing = Boolean(msg.state?.capturing);
       lastSentPaused = null;
-      box.classList.remove('is-hidden');
-      clampBoxIntoViewport();
-      revealAndResetFade();
+      if (platformAdapter) {
+        if (badgeCapturing) {
+          manualSubtitleTrigger = true;
+          reconcileActiveVideo();
+        }
+      }
+      if (!isInVideoModeActive() && (!platformAdapter || (badgeCapturing && activeVideo))) {
+        box.classList.remove('is-hidden');
+        clampBoxIntoViewport();
+        revealAndResetFade();
+      }
       applyConfig(msg.config);
       applyStatus(msg.state);
       updateBadgesAppearance();
+    } else if (msg.type === 'TCT_CLEAR_TIMELINE') {
+      if (platformAdapter) beginPlayback(activeVideo);
+      sendResponse({ ok: true });
     } else if (msg.type === 'TCT_CLEAR') {
       clearLines();
     } else if (msg.type === 'TCT_HIDE_AND_CLEAR') {

@@ -1,14 +1,386 @@
 {
   "extName": {
-    "message": "CapTrans – Live Video Subtitle Translator",
-    "description": "Extension name shown in Chrome Web Store and toolbar"
+    "message": "CapTrans – Live Video Subtitle Translator"
   },
   "extDesc": {
-    "message": "Real-time bilingual subtitles for any web video using local WebGPU speech recognition (Moonshine/Whisper) and native captions.",
-    "description": "Extension summary shown in Chrome Web Store"
+    "message": "Live bilingual subtitles for web videos. Translate native captions or recognize speech locally with WebGPU, Moonshine or Whisper."
   },
   "cmdToggleCapture": {
-    "message": "Toggle live video subtitle translation on current tab",
-    "description": "Keyboard shortcut description"
+    "message": "Toggle live captions on this tab"
+  },
+  "title": {
+    "message": "CapTrans · Live captions"
+  },
+  "ui": {
+    "message": "Interface"
+  },
+  "browser": {
+    "message": "Browser language"
+  },
+  "target": {
+    "message": "Translate to"
+  },
+  "source": {
+    "message": "Speech"
+  },
+  "auto": {
+    "message": "Auto"
+  },
+  "zh": {
+    "message": "Chinese"
+  },
+  "zhHans": {
+    "message": "Simplified Chinese"
+  },
+  "en": {
+    "message": "English"
+  },
+  "es": {
+    "message": "Spanish"
+  },
+  "de": {
+    "message": "German"
+  },
+  "ko": {
+    "message": "Korean"
+  },
+  "fr": {
+    "message": "French"
+  },
+  "ja": {
+    "message": "Japanese"
+  },
+  "model": {
+    "message": "Speech model"
+  },
+  "moonTiny": {
+    "message": "Moonshine Tiny · English · 50 MB"
+  },
+  "moonBase": {
+    "message": "Moonshine Base · English · 120 MB"
+  },
+  "whisperTiny": {
+    "message": "Whisper Tiny · English · 65 MB"
+  },
+  "whisperBase": {
+    "message": "Whisper Base · Multilingual · 150 MB"
+  },
+  "sentenceLabel": {
+    "message": "Phrasing"
+  },
+  "sentence": {
+    "message": "Sentences"
+  },
+  "realtime": {
+    "message": "Live chunks"
+  },
+  "device": {
+    "message": "Processor"
+  },
+  "mode": {
+    "message": "Display"
+  },
+  "bilingual": {
+    "message": "Bilingual"
+  },
+  "translated": {
+    "message": "Translation only"
+  },
+  "original": {
+    "message": "Original only"
+  },
+  "captionSource": {
+    "message": "Captions"
+  },
+  "native": {
+    "message": "Prefer existing"
+  },
+  "asr": {
+    "message": "Local speech"
+  },
+  "fade": {
+    "message": "Hide after"
+  },
+  "always": {
+    "message": "Never"
+  },
+  "seconds": {
+    "message": "$ARG1$ s of silence",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "provider": {
+    "message": "Translator"
+  },
+  "autoProvider": {
+    "message": "Auto · Google / Edge"
+  },
+  "ollama": {
+    "message": "Local Ollama"
+  },
+  "ollamaModel": {
+    "message": "Ollama model"
+  },
+  "font": {
+    "message": "Text size"
+  },
+  "opacity": {
+    "message": "Background transparency"
+  },
+  "percent": {
+    "message": "$ARG1$% transparent",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "scale": {
+    "message": "Scale captions in fullscreen"
+  },
+  "test": {
+    "message": "Test speech model"
+  },
+  "clear": {
+    "message": "Clear cache"
+  },
+  "clearTip": {
+    "message": "Clear saved translations and video timelines"
+  },
+  "stats": {
+    "message": "Cached translations · $ARG1$ saved · $ARG2$ hits",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      }
+    }
+  },
+  "start": {
+    "message": "Start live captions"
+  },
+  "stop": {
+    "message": "Stop captions"
+  },
+  "lock": {
+    "message": "Lock overlay"
+  },
+  "unlock": {
+    "message": "Unlock overlay"
+  },
+  "audio": {
+    "message": "Audio level"
+  },
+  "listening": {
+    "message": "Listening"
+  },
+  "loading": {
+    "message": "Loading"
+  },
+  "idle": {
+    "message": "Idle"
+  },
+  "error": {
+    "message": "Error"
+  },
+  "inactive": {
+    "message": "Captions are off"
+  },
+  "stopped": {
+    "message": "Captions stopped"
+  },
+  "progress": {
+    "message": "Loading $ARG1$ model · $ARG2$%$ARG3$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      }
+    }
+  },
+  "modelLoading": {
+    "message": "Loading local speech model…"
+  },
+  "nativeLive": {
+    "message": "Translating existing captions"
+  },
+  "live": {
+    "message": "Listening ($ARG1$)",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "autoModel": {
+    "message": "Switched to multilingual Whisper Base"
+  },
+  "testing": {
+    "message": "Testing…"
+  },
+  "testHint": {
+    "message": "Testing with English audio. The first run downloads the model."
+  },
+  "testResult": {
+    "message": "$ARG1$ · Speech $ARG2$ ms · Translation $ARG3$ ms$ARG4$ — Original: $ARG5$ · Translation: $ARG6$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      },
+      "arg4": {
+        "content": "$4"
+      },
+      "arg5": {
+        "content": "$5"
+      },
+      "arg6": {
+        "content": "$6"
+      }
+    }
+  },
+  "cached": {
+    "message": "Cached"
+  },
+  "latest": {
+    "message": "Heard: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noTab": {
+    "message": "No active tab found"
+  },
+  "unsupported": {
+    "message": "Open a video page. Browser pages cannot be captured."
+  },
+  "noAudio": {
+    "message": "Could not access tab audio"
+  },
+  "grant": {
+    "message": "Click CapTrans in the toolbar or press Alt+Shift+T to allow captions."
+  },
+  "unknown": {
+    "message": "Unknown error"
+  },
+  "failed": {
+    "message": "Operation failed: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "startFailed": {
+    "message": "Could not start: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "stopFailed": {
+    "message": "Could not stop: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "testFailed": {
+    "message": "Test failed: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearFailed": {
+    "message": "Could not clear the cache"
+  },
+  "translationFailed": {
+    "message": "Translation failed: $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "speechFailed": {
+    "message": "Speech recognition failed"
+  },
+  "resize": {
+    "message": "Drag to resize captions"
+  },
+  "cycle": {
+    "message": "Switch between bilingual, translation and original"
+  },
+  "lockTip": {
+    "message": "Lock captions and allow clicks through them"
+  },
+  "hide": {
+    "message": "Hide captions"
+  },
+  "placeholder": {
+    "message": "Play speech to see live captions."
+  },
+  "waitPlay": {
+    "message": "Waiting for playback · Click to stop"
+  },
+  "waitAudio": {
+    "message": "Connecting to audio · Click to stop"
+  },
+  "badgeOn": {
+    "message": "Listening · Click to stop captions"
+  },
+  "badgeOff": {
+    "message": "Start translated captions"
+  },
+  "providerError": {
+    "message": "$ARG1$ returned no usable translation",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "providerAuth": {
+    "message": "Could not connect to $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "audioDownload": {
+    "message": "Could not download the test audio (HTTP $ARG1$)",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "networkError": {
+    "message": "Check your connection and the translation service."
+  },
+  "serviceError": {
+    "message": "Caption service unavailable"
   }
 }

@@ -1,28 +1,28 @@
 export const MODEL_CATALOG = [
   {
     id: 'onnx-community/moonshine-tiny-ONNX',
-    label: 'Moonshine Tiny (英文 · 约50MB · 极速推荐)',
+    labelKey: 'moonTiny',
     multilingual: false,
     dtypeWebgpu: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
     dtypeWasm: 'q8'
   },
   {
     id: 'onnx-community/moonshine-base-ONNX',
-    label: 'Moonshine Base (英文 · 约120MB · 更高精度)',
+    labelKey: 'moonBase',
     multilingual: false,
     dtypeWebgpu: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
     dtypeWasm: 'q8'
   },
   {
     id: 'onnx-community/whisper-tiny.en',
-    label: 'Whisper Tiny EN (英文 · 约65MB)',
+    labelKey: 'whisperTiny',
     multilingual: false,
     dtypeWebgpu: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
     dtypeWasm: 'q8'
   },
   {
     id: 'onnx-community/whisper-base',
-    label: 'Whisper Base 多语言 (支持英/日/韩等 · 约150MB)',
+    labelKey: 'whisperBase',
     multilingual: true,
     dtypeWebgpu: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
     dtypeWasm: 'q8'
@@ -30,13 +30,14 @@ export const MODEL_CATALOG = [
 ];
 
 export const SOURCE_LANG_OPTIONS = [
-  { code: 'auto', label: '自动检测', whisperLang: 'auto', googleSl: 'auto', edgeFrom: '' },
-  { code: 'en', label: '英语', whisperLang: 'english', googleSl: 'en', edgeFrom: 'en' },
-  { code: 'ja', label: '日语', whisperLang: 'japanese', googleSl: 'ja', edgeFrom: 'ja' },
-  { code: 'ko', label: '韩语', whisperLang: 'korean', googleSl: 'ko', edgeFrom: 'ko' },
-  { code: 'es', label: '西班牙语', whisperLang: 'spanish', googleSl: 'es', edgeFrom: 'es' },
-  { code: 'fr', label: '法语', whisperLang: 'french', googleSl: 'fr', edgeFrom: 'fr' },
-  { code: 'de', label: '德语', whisperLang: 'german', googleSl: 'de', edgeFrom: 'de' }
+  { code: 'auto', whisperLang: 'auto', googleSl: 'auto', edgeFrom: '' },
+  { code: 'en', whisperLang: 'english', googleSl: 'en', edgeFrom: 'en' },
+  { code: 'zh', whisperLang: 'chinese', googleSl: 'zh-CN', edgeFrom: 'zh-Hans' },
+  { code: 'ja', whisperLang: 'japanese', googleSl: 'ja', edgeFrom: 'ja' },
+  { code: 'ko', whisperLang: 'korean', googleSl: 'ko', edgeFrom: 'ko' },
+  { code: 'es', whisperLang: 'spanish', googleSl: 'es', edgeFrom: 'es' },
+  { code: 'fr', whisperLang: 'french', googleSl: 'fr', edgeFrom: 'fr' },
+  { code: 'de', whisperLang: 'german', googleSl: 'de', edgeFrom: 'de' }
 ];
 
 export const VALID_MODELS = new Set(MODEL_CATALOG.map((m) => m.id));
@@ -56,11 +57,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   autoFadeSec: 6,
   idleUnloadMs: 180000,
   translatorProvider: 'auto',
+  uiLang: 'auto',
   targetLang: 'zh-Hans',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: 'qwen3:8b-local',
   displayMode: 'bilingual',
   fontSize: 18,
+  scaleFullscreen: false,
   bgOpacity: 0.58,
   locked: false,
   maxLines: 6,
@@ -106,6 +109,8 @@ export function normalizeConfig(raw) {
     cfg.sourceLang = raw.sourceLang;
     cfg.whisperLanguage = resolveSourceLangSpec(cfg.sourceLang).whisperLang;
   }
+  cfg.modelId = autoSelectModelForSourceLang(cfg.modelId, cfg.sourceLang);
+  if (['auto', 'en', 'zh', 'es'].includes(raw.uiLang)) cfg.uiLang = raw.uiLang;
   if (VALID_SENTENCE_MODES.has(raw.sentenceMode)) cfg.sentenceMode = raw.sentenceMode;
   if (typeof raw.preferNativeCaptions === 'boolean') cfg.preferNativeCaptions = raw.preferNativeCaptions;
   if (VALID_PROVIDERS.has(raw.translatorProvider)) cfg.translatorProvider = raw.translatorProvider;
@@ -118,8 +123,9 @@ export function normalizeConfig(raw) {
   }
   if (VALID_DISPLAY_MODES.has(raw.displayMode)) cfg.displayMode = raw.displayMode;
 
+  cfg.scaleFullscreen = raw.scaleFullscreen === true;
   cfg.fontSize = Math.round(clampNum(raw.fontSize, 13, 36, DEFAULT_CONFIG.fontSize));
-  cfg.bgOpacity = Number(clampNum(raw.bgOpacity, 0, 0.9, DEFAULT_CONFIG.bgOpacity).toFixed(2));
+  cfg.bgOpacity = Number(clampNum(raw.bgOpacity, 0, 1, DEFAULT_CONFIG.bgOpacity).toFixed(2));
   cfg.autoFadeSec = Math.round(clampNum(raw.autoFadeSec, 0, 30, DEFAULT_CONFIG.autoFadeSec));
   cfg.idleUnloadMs = Math.round(clampNum(raw.idleUnloadMs, 0, 1800000, DEFAULT_CONFIG.idleUnloadMs));
   cfg.locked = Boolean(raw.locked);

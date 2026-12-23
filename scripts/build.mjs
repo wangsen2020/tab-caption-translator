@@ -68,6 +68,14 @@ if (fs.existsSync(localesSrc)) {
   fs.cpSync(localesSrc, path.join(distDir, '_locales'), { recursive: true });
 }
 
+// Copy Silero VAD v5 model (~2.3MB) locally for pre-ASR speech gating
+const vadSrc = path.join(root, 'assets', 'vad', 'silero_vad_v5.onnx');
+if (fs.existsSync(vadSrc)) {
+  const vadDistDir = path.join(distDir, 'vad');
+  fs.mkdirSync(vadDistDir, { recursive: true });
+  fs.copyFileSync(vadSrc, path.join(vadDistDir, 'silero_vad_v5.onnx'));
+}
+
 // Copy all required ONNX Runtime Web WASM & JS factory files locally (MV3 CSP compliant)
 const ortSources = [
   path.join(root, 'node_modules', 'onnxruntime-web', 'dist'),
