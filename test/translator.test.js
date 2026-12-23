@@ -90,3 +90,67 @@ test('TranslationService propagates sourceLang to Google/Edge URLs and isolates 
   assert.ok(urls[0].includes('sl=ja'));
   assert.ok(urls[1].includes('sl=auto'));
 });
+
+test('TranslationService streams Ollama NDJSON deltas, suppresses partial <think> tags, and caches final result', async () => {
+  const encoder = new TextEncoder();
+  const chunks = [
+    '{"message":{"content":"<think>draft "}}\n',
+    '{"message":{"content":"reasoning</think>你"}}\n',
+    '{"message":{"content":"好，世"}}\n{"message":{"content":"界。"}}\n'
+  ];
+
+  let req = null;
+  let fetchCalls = 0;
+  const fetchImpl = async (url, init) => {
+    fetchCalls++;
+    req = { url, body: JSON.parse(init.body) };
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        controller.close();
+      }
+    });
+    return {
+      ok: true,
+      status: 200,
+      body: stream
+    };
+  };
+
+  const partials = [];
+  const svc = new TranslationService({ fetchImpl });
+  const r1 = await svc.translate(
+    'Hello world.',
+    {
+      translatorProvider: 'ollama',
+      targetLang: 'zh-Hans',
+      ollamaBaseUrl: 'http://127.0.0.1:11434',
+      ollamaModel: 'qwen3:8b-local'
+    },
+    { onPartial: (text) => partials.push(text) }
+  );
+
+  assert.equal(req.url, 'http://127.0.0.1:11434/api/chat');
+  assert.equal(req.body.stream, true);
+  assert.equal(req.body.think, false);
+  assert.deepEqual(partials, ['你', '你好，世', '你好，世界。']);
+  assert.equal(r1.text, '你好，世界。');
+  assert.equal(r1.providerUsed, 'ollama');
+  assert.equal(r1.cached, false);
+
+  const r2 = await svc.translate(
+    'Hello world.',
+    {
+      translatorProvider: 'ollama',
+      targetLang: 'zh-Hans',
+      ollamaBaseUrl: 'http://127.0.0.1:11434',
+      ollamaModel: 'qwen3:8b-local'
+    },
+    { onPartial: () => {} }
+  );
+  assert.equal(r2.text, '你好，世界。');
+  assert.equal(r2.cached, true);
+  assert.equal(fetchCalls, 1);
+});

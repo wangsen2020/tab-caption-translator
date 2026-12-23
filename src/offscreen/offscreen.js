@@ -1,12 +1,20 @@
+import { setLocale, t } from '../core/i18n.js';
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
 import { VadSegmenter } from '../core/vad-segmenter.js';
 import { TranscriptDeduplicator } from '../core/dedup.js';
 import { SentenceBuffer } from '../core/sentence-buffer.js';
+import { decodeInt16Base64ToFloat32 } from '../content/element-audio-capture.js';
+import { MemoryGuard } from '../core/memory-guard.js';
 import { AsrEngine } from './asr-engine.js';
+import { SileroVadFilter } from './silero-vad.js';
 
 const asrEngine = new AsrEngine();
+const sileroVad = new SileroVadFilter();
+const memoryGuard = new MemoryGuard();
 const dedup = new TranscriptDeduplicator({ windowSize: 20 });
-const sentenceBuffer = new SentenceBuffer({ pauseFlushMs: 1500, maxChars: 130 });
+const sentenceBuffer = new SentenceBuffer({ pauseFlushMs: 900, maxChars: 90 });
+let vadSkippedCount = 0;
+let vadPassedCount = 0;
 
 let activeConfig = normalizeConfig(DEFAULT_CONFIG);
 let vad = new VadSegmenter({
@@ -24,6 +32,8 @@ let capturing = false;
 let modelReady = false;
 let mediaPaused = false;
 let currentTabId = null;
+let elementPlaybackId = 0;
+let pendingRange = null;
 let lastRmsEmitAt = 0;
 let sentenceFlushTimer = null;
 let lastAsrMeta = { deviceUsed: '', modelId: '', asrMs: 0 };
@@ -43,21 +53,41 @@ function sendTranscript(payload) {
     .sendMessage({
       target: 'background',
       type: 'OFFSCREEN_TRANSCRIPT',
-      payload
+      payload: { ...payload, playbackId: elementPlaybackId }
     })
     .catch(() => {});
 }
 
-async function processAudioSegment(float32Audio) {
+async function processAudioSegment(float32Audio, timeline = null) {
   if (!modelReady) return;
+  const playbackId = elementPlaybackId;
   try {
-    const asrRes = await asrEngine.transcribe(float32Audio, {
+    const vadRes = await sileroVad.analyzeSpeech(float32Audio);
+    if (playbackId !== elementPlaybackId) return;
+    if (!vadRes.hasSpeech) {
+      vadSkippedCount++;
+      return;
+    }
+    vadPassedCount++;
+
+    const asrRes = await asrEngine.transcribe(vadRes.trimmedAudio || float32Audio, {
       modelId: activeConfig.modelId,
       devicePreference: activeConfig.devicePreference,
       whisperLanguage: activeConfig.whisperLanguage,
       onProgress: (p) => sendStatus({ state: 'loading_model', progress: p })
     });
 
+    const memCheck = memoryGuard.sample({
+      usedJSHeapSize: globalThis.performance?.memory?.usedJSHeapSize || 0
+    });
+    if (memCheck.shouldRecycle && capturing) {
+      console.info('[CapTrans] MemoryGuard recycling offscreen ASR session:', memCheck.reason);
+      await asrEngine.dispose();
+      await sileroVad.dispose();
+      memoryGuard.markRecycled();
+    }
+
+    if (playbackId !== elementPlaybackId) return;
     const dedupRes = dedup.accept(asrRes.text);
     if (!dedupRes) return;
 
@@ -70,6 +100,7 @@ async function processAudioSegment(float32Audio) {
     if (activeConfig.sentenceMode === 'realtime') {
       sendTranscript({
         tabId: currentTabId,
+        timeline,
         original: dedupRes.text,
         isRevision: dedupRes.isRevision,
         previousText: dedupRes.previousText,
@@ -81,9 +112,18 @@ async function processAudioSegment(float32Audio) {
       return;
     }
 
+    if (pendingRange && (!timeline || pendingRange.key !== timeline.key || timeline.start > pendingRange.end + 0.5)) {
+      flushBufferedSentences(true);
+    }
     const sentences = sentenceBuffer.push(dedupRes.text, Date.now());
+    // A single ASR chunk can produce multiple sentences. Estimate boundaries by
+    // relative text length, reserving the tail for the next idle flush.
+    let start = pendingRange?.start ?? timeline?.start;
+    let remaining = sentences.reduce((n, s) => n + s.length, sentenceBuffer.pending.length);
     for (const sentence of sentences) {
+      const end = timeline && start + (timeline.end - start) * sentence.length / remaining;
       sendTranscript({
+        timeline: timeline && { ...timeline, start, end },
         tabId: currentTabId,
         original: sentence,
         isRevision: false,
@@ -93,11 +133,14 @@ async function processAudioSegment(float32Audio) {
         asrMs: asrRes.durationMs,
         ts: Date.now()
       });
+      start = end;
+      remaining -= sentence.length;
     }
+    pendingRange = timeline && sentenceBuffer.pending ? { ...timeline, start } : null;
   } catch (err) {
     sendStatus({
       state: 'error',
-      message: err?.message || 'Speech recognition error'
+      message: err?.message || t('speechFailed')
     });
   }
 }
@@ -111,15 +154,17 @@ function flushBufferedSentences(forceAll = false) {
       original: sentence,
       isRevision: false,
       previousText: null,
+      timeline: pendingRange,
       deviceUsed: lastAsrMeta.deviceUsed || asrEngine.loadedDevice || activeConfig.devicePreference,
       modelId: lastAsrMeta.modelId || activeConfig.modelId,
       asrMs: lastAsrMeta.asrMs || 0,
       ts: Date.now()
     });
   }
+  if (items.length) pendingRange = null;
 }
 
-async function stopCapture() {
+async function stopCapture({ notifyIdle = true } = {}) {
   capturing = false;
   mediaPaused = false;
   if (sentenceFlushTimer) {
@@ -182,13 +227,16 @@ async function stopCapture() {
   sentenceBuffer.reset();
   lastAsrMeta = { deviceUsed: '', modelId: '', asrMs: 0 };
   currentTabId = null;
-  sendStatus({ state: 'idle', message: '监听已停止', rms: 0 });
+  elementPlaybackId = 0;
+  pendingRange = null;
+  if (notifyIdle) sendStatus({ state: 'idle', message: t('stopped'), rms: 0 });
 }
 
 async function startCapture({ streamId, tabId, config }) {
   await stopCapture();
 
   activeConfig = normalizeConfig(config);
+  setLocale(activeConfig.uiLang);
   vad = new VadSegmenter({
     threshold: activeConfig.vadThreshold,
     silenceMs: activeConfig.silenceMs,
@@ -250,13 +298,15 @@ async function startCapture({ streamId, tabId, config }) {
     capturing = true;
     mediaPaused = false;
     sentenceBuffer.reset();
+    sentenceBuffer.pauseFlushMs = 900;
+    sentenceBuffer.maxChars = 90;
     sentenceFlushTimer = setInterval(() => {
       if (capturing && modelReady && activeConfig.sentenceMode !== 'realtime') {
         flushBufferedSentences(false);
       }
-    }, 400);
+    }, 250);
 
-    sendStatus({ state: 'loading_model', message: '已接通音频，正在加载本地 WebGPU 语音模型…' });
+    sendStatus({ state: 'loading_model', message: t('modelLoading') });
     const loadInfo = await asrEngine.ensureLoaded(
       activeConfig.modelId,
       activeConfig.devicePreference,
@@ -266,7 +316,7 @@ async function startCapture({ streamId, tabId, config }) {
 
     sendStatus({
       state: 'listening',
-      message: `正在监听 (${loadInfo.deviceUsed.toUpperCase()})`,
+      message: t('live', loadInfo.deviceUsed.toUpperCase()),
       deviceUsed: loadInfo.deviceUsed,
       modelId: loadInfo.modelId,
       webgpuInfo: loadInfo.webgpuInfo
@@ -297,8 +347,9 @@ function resampleTo16k(float32, fromRate) {
 
 async function runAsrTest({ audioUrl, pcmSamples, config }) {
   activeConfig = normalizeConfig(config || activeConfig);
+  setLocale(activeConfig.uiLang);
 
-  sendStatus({ state: 'loading_model', message: '正在加载本地 WebGPU 模型用于实测…' });
+  sendStatus({ state: 'loading_model', message: t('testing') });
   await asrEngine.ensureLoaded(
     activeConfig.modelId,
     activeConfig.devicePreference,
@@ -313,7 +364,7 @@ async function runAsrTest({ audioUrl, pcmSamples, config }) {
       audioUrl || 'https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/jfk.wav';
     const resp = await fetch(targetUrl);
     if (!resp.ok) {
-      throw new Error(`Test audio download HTTP ${resp.status}`);
+      throw new Error(t('audioDownload', resp.status));
     }
     const buf = await resp.arrayBuffer();
     const decodeCtx = new AudioContext({ sampleRate: 16000 });
@@ -328,13 +379,13 @@ async function runAsrTest({ audioUrl, pcmSamples, config }) {
   const asrRes = await asrEngine.transcribe(audioFloat32, {
     modelId: activeConfig.modelId,
     devicePreference: activeConfig.devicePreference,
-    whisperLanguage: activeConfig.whisperLanguage
+    whisperLanguage: audioUrl || pcmSamples ? activeConfig.whisperLanguage : 'english'
   });
 
   if (!capturing) {
     sendStatus({
       state: 'idle',
-      message: `实测就绪 (${String(asrRes.deviceUsed).toUpperCase()})`,
+      message: t('idle'),
       deviceUsed: asrRes.deviceUsed,
       modelId: asrRes.modelId
     });
@@ -349,6 +400,82 @@ async function runAsrTest({ audioUrl, pcmSamples, config }) {
   };
 }
 
+async function startElementSession({ tabId, config }) {
+  // The content script already started the new stream. An idle broadcast tears it down.
+  await stopCapture({ notifyIdle: false });
+  activeConfig = normalizeConfig(config);
+  setLocale(activeConfig.uiLang);
+  currentTabId = tabId;
+  capturing = true;
+  mediaPaused = false;
+  dedup.reset();
+  sentenceBuffer.reset();
+  sentenceBuffer.pauseFlushMs = 300;
+  sentenceBuffer.maxChars = 85;
+  sentenceFlushTimer = setInterval(() => {
+    if (capturing && modelReady && activeConfig.sentenceMode !== 'realtime') {
+      flushBufferedSentences(false);
+    }
+  }, 200);
+
+  sendStatus({ state: 'loading_model', message: t('modelLoading') });
+  const loadInfo = await asrEngine.ensureLoaded(
+    activeConfig.modelId,
+    activeConfig.devicePreference,
+    (p) => sendStatus({ state: 'loading_model', progress: p })
+  );
+  modelReady = true;
+
+  sendStatus({
+    state: 'listening',
+    message: t('live', loadInfo.deviceUsed.toUpperCase()),
+    deviceUsed: loadInfo.deviceUsed,
+    modelId: loadInfo.modelId,
+    webgpuInfo: loadInfo.webgpuInfo
+  });
+  return loadInfo;
+}
+
+async function transcribeElementSegment({ tabId, pcmBase64, config, playbackId = 0, timeline = null }) {
+  if (playbackId < elementPlaybackId) return;
+  if (playbackId !== elementPlaybackId) {
+    elementPlaybackId = playbackId;
+    pendingRange = null;
+    dedup.reset();
+    sentenceBuffer.reset();
+  }
+  if (config) {
+    activeConfig = normalizeConfig(config);
+    setLocale(activeConfig.uiLang);
+  }
+  if (tabId) currentTabId = tabId;
+  if (!capturing) {
+    capturing = true;
+    mediaPaused = false;
+    sentenceBuffer.pauseFlushMs = 300;
+    sentenceBuffer.maxChars = 85;
+    if (!sentenceFlushTimer) {
+      sentenceFlushTimer = setInterval(() => {
+        if (capturing && modelReady && activeConfig.sentenceMode !== 'realtime') {
+          flushBufferedSentences(false);
+        }
+      }, 200);
+    }
+  }
+  if (!modelReady) {
+    await asrEngine.ensureLoaded(
+      activeConfig.modelId,
+      activeConfig.devicePreference,
+      (p) => sendStatus({ state: 'loading_model', progress: p })
+    );
+    modelReady = true;
+  }
+  if (playbackId !== elementPlaybackId) return;
+  const float32Audio = decodeInt16Base64ToFloat32(pcmBase64);
+  if (!float32Audio || float32Audio.length < 1600) return;
+  await processAudioSegment(float32Audio, timeline);
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || msg.target !== 'offscreen') return false;
 
@@ -356,11 +483,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === 'OFFSCREEN_START_CAPTURE') {
       const info = await startCapture(msg.payload);
       sendResponse({ ok: true, info });
+    } else if (msg.type === 'OFFSCREEN_START_ELEMENT_SESSION') {
+      const info = await startElementSession(msg.payload || {});
+      sendResponse({ ok: true, info });
+    } else if (msg.type === 'OFFSCREEN_TRANSCRIBE_SEGMENT') {
+      await transcribeElementSegment(msg.payload || {});
+      sendResponse({ ok: true });
     } else if (msg.type === 'OFFSCREEN_STOP_CAPTURE') {
       await stopCapture();
       sendResponse({ ok: true });
     } else if (msg.type === 'OFFSCREEN_UPDATE_CONFIG') {
       activeConfig = normalizeConfig(msg.payload);
+      setLocale(activeConfig.uiLang);
       vad.updateSettings({
         threshold: activeConfig.vadThreshold,
         silenceMs: activeConfig.silenceMs,
@@ -377,20 +511,47 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse({ ok: true, paused: mediaPaused });
     } else if (msg.type === 'OFFSCREEN_DISPOSE_MODEL') {
       await asrEngine.dispose();
+      await sileroVad.dispose();
       sendResponse({ ok: true });
     } else if (msg.type === 'OFFSCREEN_TEST_ASR') {
       const result = await runAsrTest(msg.payload || {});
       sendResponse({ ok: true, result });
+    } else if (msg.type === 'OFFSCREEN_TEST_VAD') {
+      const pcm = Array.isArray(msg.payload?.pcmSamples)
+        ? new Float32Array(msg.payload.pcmSamples)
+        : new Float32Array(16000);
+      const t0 = performance.now();
+      const vadRes = await sileroVad.analyzeSpeech(pcm);
+      sendResponse({
+        ok: true,
+        result: {
+          hasSpeech: vadRes.hasSpeech,
+          maxProb: vadRes.maxProb,
+          speechFrames: vadRes.speechFrames,
+          totalFrames: vadRes.totalFrames,
+          skippedReason: vadRes.skippedReason,
+          snrDb: vadRes.snrDb,
+          vadMs: Math.round(performance.now() - t0)
+        }
+      });
     } else if (msg.type === 'OFFSCREEN_PROBE') {
       sendResponse({
         ok: true,
         capturing,
         modelReady,
         loadedModelId: asrEngine.loadedModelId,
-        loadedDevice: asrEngine.loadedDevice
+        loadedDevice: asrEngine.loadedDevice,
+        crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
+        hasSharedArrayBuffer: typeof SharedArrayBuffer === 'function',
+        wasmThreads: asrEngine.wasmThreads,
+        vadLoaded: sileroVad.isLoaded(),
+        vadSkippedCount,
+        vadPassedCount,
+        usedJSHeapSize: globalThis.performance?.memory?.usedJSHeapSize || 0,
+        memoryStats: memoryGuard.getStats()
       });
     } else {
-      sendResponse({ ok: false, error: `Unknown offscreen message: ${msg.type}` });
+      sendResponse({ ok: false, error: t('serviceError') });
     }
   })().catch((err) => {
     sendResponse({ ok: false, error: err?.message || String(err) });

@@ -1,14 +1,386 @@
 {
   "extName": {
-    "message": "CapTrans – 网页视频实时字幕翻译",
-    "description": "扩展名称"
+    "message": "CapTrans – 网页视频实时字幕翻译"
   },
   "extDesc": {
-    "message": "基于本地 WebGPU 语音识别与原生字幕直译，为 X、YouTube、B站、LinkedIn 等网页视频提供实时双语悬浮字幕。",
-    "description": "扩展简介"
+    "message": "为网页视频提供实时双语字幕。支持原生字幕翻译和本地语音识别，可将字幕翻译为中文、英文或西班牙语。"
   },
   "cmdToggleCapture": {
-    "message": "开启/停止当前网页实时字幕监听",
-    "description": "快捷键说明"
+    "message": "开启或停止当前标签页实时字幕"
+  },
+  "title": {
+    "message": "CapTrans · 网页实时字幕"
+  },
+  "ui": {
+    "message": "界面语言"
+  },
+  "browser": {
+    "message": "跟随浏览器"
+  },
+  "target": {
+    "message": "译文语言"
+  },
+  "source": {
+    "message": "源语言"
+  },
+  "auto": {
+    "message": "自动检测"
+  },
+  "zh": {
+    "message": "中文"
+  },
+  "zhHans": {
+    "message": "简体中文"
+  },
+  "en": {
+    "message": "英语"
+  },
+  "es": {
+    "message": "西班牙语"
+  },
+  "de": {
+    "message": "德语"
+  },
+  "ko": {
+    "message": "韩语"
+  },
+  "fr": {
+    "message": "法语"
+  },
+  "ja": {
+    "message": "日语"
+  },
+  "model": {
+    "message": "语音模型"
+  },
+  "moonTiny": {
+    "message": "Moonshine Tiny · 英语 · 50 MB"
+  },
+  "moonBase": {
+    "message": "Moonshine Base · 英语 · 120 MB"
+  },
+  "whisperTiny": {
+    "message": "Whisper Tiny · 英语 · 65 MB"
+  },
+  "whisperBase": {
+    "message": "Whisper Base · 多语言 · 150 MB"
+  },
+  "sentenceLabel": {
+    "message": "断句"
+  },
+  "sentence": {
+    "message": "整句合并"
+  },
+  "realtime": {
+    "message": "实时逐段"
+  },
+  "device": {
+    "message": "后端"
+  },
+  "mode": {
+    "message": "显示"
+  },
+  "bilingual": {
+    "message": "双语对照"
+  },
+  "translated": {
+    "message": "仅译文"
+  },
+  "original": {
+    "message": "仅原文"
+  },
+  "captionSource": {
+    "message": "字幕源"
+  },
+  "native": {
+    "message": "优先原生字幕"
+  },
+  "asr": {
+    "message": "仅本地识别"
+  },
+  "fade": {
+    "message": "淡出"
+  },
+  "always": {
+    "message": "始终显示"
+  },
+  "seconds": {
+    "message": "静音 $ARG1$ 秒",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "provider": {
+    "message": "翻译引擎"
+  },
+  "autoProvider": {
+    "message": "自动 · Google / Edge"
+  },
+  "ollama": {
+    "message": "本机 Ollama"
+  },
+  "ollamaModel": {
+    "message": "Ollama 模型"
+  },
+  "font": {
+    "message": "字号"
+  },
+  "opacity": {
+    "message": "背景透明度"
+  },
+  "percent": {
+    "message": "$ARG1$% 透明",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "scale": {
+    "message": "全屏时按比例放大字幕"
+  },
+  "test": {
+    "message": "测试语音模型"
+  },
+  "clear": {
+    "message": "清空缓存"
+  },
+  "clearTip": {
+    "message": "清空本地翻译和视频字幕时间轴"
+  },
+  "stats": {
+    "message": "本地翻译缓存 · $ARG1$ 条 · 命中 $ARG2$ 次",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      }
+    }
+  },
+  "start": {
+    "message": "开启实时字幕"
+  },
+  "stop": {
+    "message": "停止字幕"
+  },
+  "lock": {
+    "message": "锁定穿透"
+  },
+  "unlock": {
+    "message": "解锁穿透"
+  },
+  "audio": {
+    "message": "音频电平"
+  },
+  "listening": {
+    "message": "监听中"
+  },
+  "loading": {
+    "message": "加载中"
+  },
+  "idle": {
+    "message": "待机中"
+  },
+  "error": {
+    "message": "异常"
+  },
+  "inactive": {
+    "message": "未开启监听"
+  },
+  "stopped": {
+    "message": "已停止监听"
+  },
+  "progress": {
+    "message": "加载 $ARG1$ 模型 · $ARG2$%$ARG3$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      }
+    }
+  },
+  "modelLoading": {
+    "message": "正在加载本地语音模型…"
+  },
+  "nativeLive": {
+    "message": "正在翻译原生字幕"
+  },
+  "live": {
+    "message": "正在监听 ($ARG1$)",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "autoModel": {
+    "message": "已自动切换多语言模型 Whisper Base"
+  },
+  "testing": {
+    "message": "测试中…"
+  },
+  "testHint": {
+    "message": "正在识别示例英文音频，首次运行需下载模型。"
+  },
+  "testResult": {
+    "message": "$ARG1$ · 识别 $ARG2$ 毫秒 · 翻译 $ARG3$ 毫秒$ARG4$ — 原文：$ARG5$ · 译文：$ARG6$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      },
+      "arg2": {
+        "content": "$2"
+      },
+      "arg3": {
+        "content": "$3"
+      },
+      "arg4": {
+        "content": "$4"
+      },
+      "arg5": {
+        "content": "$5"
+      },
+      "arg6": {
+        "content": "$6"
+      }
+    }
+  },
+  "cached": {
+    "message": "已缓存"
+  },
+  "latest": {
+    "message": "最新识别：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "noTab": {
+    "message": "未找到当前活动标签页"
+  },
+  "unsupported": {
+    "message": "系统页面不支持音频采集，请切到视频网页。"
+  },
+  "noAudio": {
+    "message": "无法获取标签页音频流"
+  },
+  "grant": {
+    "message": "首次监听需授权，请点击浏览器工具栏的 CapTrans 图标或按 Alt+Shift+T。"
+  },
+  "unknown": {
+    "message": "未知错误"
+  },
+  "failed": {
+    "message": "操作失败：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "startFailed": {
+    "message": "启动失败：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "stopFailed": {
+    "message": "停止失败：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "testFailed": {
+    "message": "测试失败：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "clearFailed": {
+    "message": "清除缓存失败"
+  },
+  "translationFailed": {
+    "message": "翻译失败：$ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "speechFailed": {
+    "message": "语音识别失败"
+  },
+  "resize": {
+    "message": "上下拖动调整字幕高度"
+  },
+  "cycle": {
+    "message": "切换双语、仅译文或仅原文"
+  },
+  "lockTip": {
+    "message": "锁定字幕并允许鼠标穿透"
+  },
+  "hide": {
+    "message": "隐藏字幕"
+  },
+  "placeholder": {
+    "message": "播放视频语音即可显示字幕。"
+  },
+  "waitPlay": {
+    "message": "等待视频播放（点击停止）"
+  },
+  "waitAudio": {
+    "message": "正在连接视频音频（点击停止）"
+  },
+  "badgeOn": {
+    "message": "实时翻译字幕监听中（点击停止）"
+  },
+  "badgeOff": {
+    "message": "开启实时翻译字幕"
+  },
+  "providerError": {
+    "message": "未从 $ARG1$ 获得有效译文",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "providerAuth": {
+    "message": "无法连接到 $ARG1$",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "audioDownload": {
+    "message": "下载测试音频失败（HTTP $ARG1$）",
+    "placeholders": {
+      "arg1": {
+        "content": "$1"
+      }
+    }
+  },
+  "networkError": {
+    "message": "请检查网络连接和翻译服务。"
+  },
+  "serviceError": {
+    "message": "字幕服务暂不可用"
   }
 }

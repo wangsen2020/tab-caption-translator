@@ -1,8 +1,11 @@
+import { setLocale, t } from '../core/i18n.js';
+import { clearTimeline, readTimeline, writeTimeline } from './video-timeline-store.js';
 import { DEFAULT_CONFIG, normalizeConfig } from '../core/config.js';
 import { isActiveTabError } from '../core/overlay-layout.js';
 import { ChromeStorageCacheStore, TranslationService } from '../core/translator.js';
 
 const CONFIG_STORAGE_KEY = 'tct_config_v1';
+const SESSION_STORAGE_KEY = 'tct_session_v1';
 const OFFSCREEN_PATH = 'offscreen.html';
 
 const cacheStore = new ChromeStorageCacheStore({
@@ -17,13 +20,52 @@ let cachedConfig = null;
 let creatingOffscreen = null;
 let pendingAutoStartTabId = null;
 let nativeCaptureMode = false;
+let selectedMediaId = '';
+let captureMode = ''; // '' | 'native' | 'element' | 'tab'
 let idleUnloadTimer = null;
 const overlayTabIds = new Set();
+
+function persistSessionState() {
+  if (!chrome.storage?.session) return;
+  chrome.storage.session
+    .set({
+      [SESSION_STORAGE_KEY]: {
+        capturing: Boolean(runtimeState.capturing),
+        activeTabId: runtimeState.activeTabId,
+        mediaId: selectedMediaId,
+        captureMode
+      }
+    })
+    .catch(() => {});
+}
+
+async function restoreSessionState() {
+  if (!chrome.storage?.session) return;
+  try {
+    const obj = await chrome.storage.session.get(SESSION_STORAGE_KEY);
+    const s = obj?.[SESSION_STORAGE_KEY];
+    if (s && s.capturing && s.activeTabId) {
+      runtimeState.capturing = true;
+      runtimeState.activeTabId = s.activeTabId;
+      captureMode = s.captureMode || '';
+      selectedMediaId = s.mediaId || '';
+      nativeCaptureMode = captureMode === 'native';
+      if (runtimeState.state === 'idle') {
+        runtimeState.state = 'listening';
+        runtimeState.message = t('listening');
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+const sessionRestorePromise = restoreSessionState();
 let runtimeState = {
   capturing: false,
   activeTabId: null,
   state: 'idle', // 'idle' | 'loading_model' | 'listening' | 'error'
-  message: '未开启监听',
+  message: t('inactive'),
   deviceUsed: '',
   modelId: DEFAULT_CONFIG.modelId,
   rms: 0,
@@ -39,12 +81,15 @@ async function getConfig() {
   if (cachedConfig) return cachedConfig;
   const obj = await chrome.storage.local.get(CONFIG_STORAGE_KEY);
   cachedConfig = normalizeConfig(obj?.[CONFIG_STORAGE_KEY]);
+  setLocale(cachedConfig.uiLang);
   return cachedConfig;
 }
 
 async function updateConfig(patch) {
   const cur = await getConfig();
   const next = normalizeConfig({ ...cur, ...(patch || {}) });
+  if (cur.targetLang !== next.targetLang || cur.sourceLang !== next.sourceLang) captureEpoch++;
+  setLocale(next.uiLang);
   cachedConfig = next;
   await chrome.storage.local.set({ [CONFIG_STORAGE_KEY]: next });
   sendToExistingOffscreen('OFFSCREEN_UPDATE_CONFIG', next).catch(() => {});
@@ -101,7 +146,7 @@ async function sendToOffscreen(type, payload = {}) {
     payload
   });
   if (!res || !res.ok) {
-    throw new Error(res?.error || `Offscreen error for ${type}`);
+    throw new Error(res?.error || t('serviceError'));
   }
   return res;
 }
@@ -152,7 +197,7 @@ function broadcastRuntime() {
   }
 }
 
-async function ensureContentOverlay(tabId, config, options = {}) {
+async function ensureContentScriptInjected(tabId) {
   try {
     const ping = await chrome.tabs.sendMessage(tabId, { type: 'TCT_PING' }).catch(() => null);
     if (!ping || !ping.ok) {
@@ -162,6 +207,16 @@ async function ensureContentOverlay(tabId, config, options = {}) {
       });
     }
     overlayTabIds.add(tabId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureContentOverlay(tabId, config, options = {}) {
+  try {
+    const injected = await ensureContentScriptInjected(tabId);
+    if (!injected) return;
     await chrome.tabs
       .sendMessage(tabId, {
         type: 'TCT_INIT',
@@ -183,11 +238,48 @@ async function clearOtherOverlays(keepTabId) {
   }
 }
 
+// Assign order before any await. The clock also advances across worker restarts.
+let lastSequence = 0;
+let captureEpoch = 0;
+let timelineEpoch = 0;
 async function handleOffscreenTranscript(msgPayload) {
+  const epoch = captureEpoch;
+  const cacheEpoch = timelineEpoch;
+  lastSequence = Math.max(Date.now() * 1000, lastSequence + 1);
+  const sequence = lastSequence;
   await ensureCacheLoaded();
+  await sessionRestorePromise;
   const cfg = await getConfig();
   const original = String(msgPayload?.original || '').trim();
-  if (!original) return;
+  if (!original || epoch !== captureEpoch) return;
+
+  const targetTabId = msgPayload.tabId || runtimeState.activeTabId;
+  const baseCaption = {
+    playbackId: msgPayload.playbackId,
+    sequence,
+    tabId: targetTabId,
+    original,
+    isRevision: Boolean(msgPayload.isRevision),
+    previousText: msgPayload.previousText || null,
+    deviceUsed: msgPayload.deviceUsed || '',
+    modelId: msgPayload.modelId || cfg.modelId,
+    asrMs: msgPayload.asrMs || 0,
+    ts: Date.now()
+  };
+
+  let emittedInterim = false;
+  if (cfg.displayMode === 'bilingual' && (captureMode === 'element' || cfg.translatorProvider === 'ollama') && targetTabId !== null) {
+    emittedInterim = true;
+    const interim = {
+      ...baseCaption,
+      translated: '',
+      providerUsed: 'pending',
+      cached: false,
+      translateMs: 0,
+      isInterim: true
+    };
+    chrome.tabs.sendMessage(targetTabId, { type: 'TCT_CAPTION', caption: interim }).catch(() => {});
+  }
 
   let translated = '';
   let providerUsed = 'none';
@@ -196,33 +288,66 @@ async function handleOffscreenTranscript(msgPayload) {
 
   if (cfg.displayMode !== 'original') {
     const t0 = Date.now();
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    let lastDeltaSentAt = 0;
+    const translateOpts =
+      cfg.translatorProvider === 'ollama' && targetTabId !== null
+        ? {
+            signal: ac?.signal,
+            onPartial: (partialText) => {
+              if (epoch !== captureEpoch) {
+                ac?.abort();
+                return;
+              }
+              const now = Date.now();
+              if (lastDeltaSentAt > 0 && now - lastDeltaSentAt < 60) return;
+              lastDeltaSentAt = now;
+              const deltaCaption = {
+                ...baseCaption,
+                translated: partialText,
+                providerUsed: 'ollama',
+                cached: false,
+                translateMs: now - t0,
+                isInterim: true,
+                isStreamingDelta: true,
+                isRevision: emittedInterim,
+                previousText: emittedInterim ? original : baseCaption.previousText
+              };
+              emittedInterim = true;
+              chrome.tabs.sendMessage(targetTabId, { type: 'TCT_CAPTION', caption: deltaCaption }).catch(() => {});
+            }
+          }
+        : undefined;
     try {
-      const tr = await translator.translate(original, cfg);
+      const tr = await translator.translate(original, cfg, translateOpts);
       translated = tr.text;
       providerUsed = tr.providerUsed;
       cached = tr.cached;
       translateMs = Date.now() - t0;
     } catch (err) {
-      translated = `[翻译失败: ${err?.message || err}]`;
+      if (err?.name === 'AbortError' || epoch !== captureEpoch) return;
+      translated = '[' + t('translationFailed', /failed to fetch/i.test(err?.message) ? t('networkError') : err?.message || err) + ']';
       providerUsed = 'error';
     }
   }
 
+  if (epoch !== captureEpoch) return;
   const caption = {
-    tabId: msgPayload.tabId || runtimeState.activeTabId,
-    original,
+    ...baseCaption,
     translated,
-    isRevision: Boolean(msgPayload.isRevision),
-    previousText: msgPayload.previousText || null,
-    deviceUsed: msgPayload.deviceUsed || '',
-    modelId: msgPayload.modelId || cfg.modelId,
-    asrMs: msgPayload.asrMs || 0,
+    isRevision: emittedInterim ? true : baseCaption.isRevision,
+    previousText: emittedInterim ? original : baseCaption.previousText,
     translateMs,
     providerUsed,
     cached,
     ts: Date.now()
   };
 
+  if (msgPayload.timeline && cacheEpoch === timelineEpoch && providerUsed !== 'error' &&
+      (translated || cfg.displayMode === 'original')) {
+    // A storage failure must never prevent live playback.
+    writeTimeline(msgPayload.timeline, caption)?.catch(() => {});
+  }
   if (caption.tabId !== null) {
     chrome.tabs.sendMessage(caption.tabId, { type: 'TCT_CAPTION', caption }).catch(() => {});
   }
@@ -233,7 +358,7 @@ async function probeTabNativeCaptions(tabId, config) {
   if (!config?.preferNativeCaptions || !tabId) {
     return { available: false, source: '' };
   }
-  await ensureContentOverlay(tabId, config, { reset: false });
+  await ensureContentScriptInjected(tabId);
   const probe = await chrome.tabs
     .sendMessage(tabId, { type: 'TCT_PROBE_NATIVE_CAPTIONS' })
     .catch(() => null);
@@ -243,16 +368,17 @@ async function probeTabNativeCaptions(tabId, config) {
   };
 }
 
-async function startTabCapture(tabId, preAcquiredStreamId = '') {
+async function startTabCapture(tabId, preAcquiredStreamId = '', mediaId = '') {
+  captureEpoch++;
   clearIdleUnloadTimer();
   await ensureCacheLoaded();
   const cfg = await getConfig();
   let targetTabId = tabId;
   if (!targetTabId) {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab || !tab.id) throw new Error('未找到当前活动标签页');
+    if (!tab || !tab.id) throw new Error(t('noTab'));
     if (/^(chrome|edge|about|chrome-extension):/i.test(tab.url || '')) {
-      throw new Error('当前系统页面不支持音频采集，请先切到视频网页');
+      throw new Error(t('unsupported'));
     }
     targetTabId = tab.id;
   }
@@ -262,17 +388,16 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
     clearIdleUnloadTimer();
   }
 
-  // Clear stale overlays on other tabs and reset the target tab's overlay before starting new capture
-  await clearOtherOverlays(targetTabId);
-  await ensureContentOverlay(targetTabId, cfg, { reset: true });
-
+  selectedMediaId = mediaId;
   // Prefer native captions on YouTube/Bilibili/HTML5 <track> (zero-GPU fast-path)
   if (cfg.preferNativeCaptions && !preAcquiredStreamId) {
+    await ensureContentScriptInjected(targetTabId);
     const probe = await chrome.tabs
       .sendMessage(targetTabId, { type: 'TCT_PROBE_NATIVE_CAPTIONS' })
       .catch(() => null);
     if (probe?.available) {
       nativeCaptureMode = true;
+      captureMode = 'native';
       if (pendingAutoStartTabId === targetTabId) {
         pendingAutoStartTabId = null;
       }
@@ -283,31 +408,83 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
         state: 'listening',
         deviceUsed: 'native',
         modelId: probe.source || 'native',
-        message: '原生字幕直译中 (零GPU占用)',
+        message: t('nativeLive'),
         rms: 0,
         speaking: false,
         progress: null
       };
+      persistSessionState();
+      await clearOtherOverlays(targetTabId);
+      await ensureContentOverlay(targetTabId, cfg, { reset: true });
       await chrome.tabs.sendMessage(targetTabId, { type: 'TCT_START_NATIVE_WATCH' }).catch(() => {});
       broadcastRuntime();
       return runtimeState;
     }
   }
 
-  nativeCaptureMode = false;
-  await ensureOffscreenDocument();
+  // Zero-auth direct <video>.captureStream() path (X / LinkedIn, works even while muted!)
+  if (!preAcquiredStreamId) {
+    await ensureContentScriptInjected(targetTabId);
+    const canElem = await chrome.tabs
+      .sendMessage(targetTabId, { type: 'TCT_CAN_ELEMENT_CAPTURE' })
+      .catch(() => null);
+    if (canElem?.available) {
+      nativeCaptureMode = false;
+      captureMode = 'element';
+      if (pendingAutoStartTabId === targetTabId) {
+        pendingAutoStartTabId = null;
+      }
+      runtimeState = {
+        ...runtimeState,
+        capturing: true,
+        activeTabId: targetTabId,
+        state: 'loading_model',
+        message: t('modelLoading'),
+        modelId: cfg.modelId,
+        progress: null
+      };
+      persistSessionState();
+      await clearOtherOverlays(targetTabId);
+      await ensureContentOverlay(targetTabId, cfg, { reset: true });
+      await chrome.tabs.sendMessage(targetTabId, { type: 'TCT_START_ELEMENT_CAPTURE', config: cfg }).catch(() => {});
+      broadcastRuntime();
 
+      const res = await sendToOffscreen('OFFSCREEN_START_ELEMENT_SESSION', {
+        tabId: targetTabId,
+        config: cfg
+      });
+      runtimeState = {
+        ...runtimeState,
+        capturing: true,
+        activeTabId: targetTabId,
+        state: 'listening',
+        message: t('live', String(res.info?.deviceUsed || 'webgpu').toUpperCase()),
+        deviceUsed: res.info?.deviceUsed || '',
+        modelId: res.info?.modelId || cfg.modelId
+      };
+      persistSessionState();
+      broadcastRuntime();
+      return runtimeState;
+    }
+  }
+
+  // Acquire streamId BEFORE touching any overlay or sending TCT_INIT so missing activeTab
+  // fails cleanly without flashing a stale global overlay box.
   const streamId =
     preAcquiredStreamId ||
     (await new Promise((resolve, reject) => {
       chrome.tabCapture.getMediaStreamId({ targetTabId }, (id) => {
         if (chrome.runtime.lastError || !id) {
-          reject(new Error(chrome.runtime.lastError?.message || '无法获取标签页音频流'));
+          reject(new Error(chrome.runtime.lastError?.message || t('noAudio')));
         } else {
           resolve(id);
         }
       });
     }));
+
+  nativeCaptureMode = false;
+  captureMode = 'tab';
+  await ensureOffscreenDocument();
 
   if (pendingAutoStartTabId === targetTabId) {
     pendingAutoStartTabId = null;
@@ -318,9 +495,12 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
     capturing: true,
     activeTabId: targetTabId,
     state: 'loading_model',
-    message: '正在接通标签页音频并加载模型…',
+    message: t('modelLoading'),
     modelId: cfg.modelId
   };
+  persistSessionState();
+  await clearOtherOverlays(targetTabId);
+  await ensureContentOverlay(targetTabId, cfg, { reset: true });
   broadcastRuntime();
 
   const res = await sendToOffscreen('OFFSCREEN_START_CAPTURE', {
@@ -334,7 +514,7 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
     capturing: true,
     activeTabId: targetTabId,
     state: 'listening',
-    message: `正在监听 (${String(res.info?.deviceUsed || 'webgpu').toUpperCase()})`,
+    message: t('live', String(res.info?.deviceUsed || 'webgpu').toUpperCase()),
     deviceUsed: res.info?.deviceUsed || '',
     modelId: res.info?.modelId || cfg.modelId
   };
@@ -343,13 +523,20 @@ async function startTabCapture(tabId, preAcquiredStreamId = '') {
 }
 
 async function stopTabCapture() {
+  captureEpoch++;
+  selectedMediaId = '';
   const prevTabId = runtimeState.activeTabId;
+  const prevMode = captureMode;
   const wasNative = nativeCaptureMode;
   nativeCaptureMode = false;
+  captureMode = '';
 
   if (wasNative && prevTabId !== null) {
     await chrome.tabs.sendMessage(prevTabId, { type: 'TCT_STOP_NATIVE_WATCH' }).catch(() => {});
   } else {
+    if (prevMode === 'element' && prevTabId !== null) {
+      await chrome.tabs.sendMessage(prevTabId, { type: 'TCT_STOP_ELEMENT_CAPTURE' }).catch(() => {});
+    }
     try {
       const contexts = await chrome.runtime.getContexts({
         contextTypes: ['OFFSCREEN_DOCUMENT'],
@@ -370,11 +557,12 @@ async function stopTabCapture() {
     capturing: false,
     activeTabId: null,
     state: 'idle',
-    message: '已停止监听',
+    message: t('stopped'),
     rms: 0,
     speaking: false,
     progress: null
   };
+  persistSessionState();
   if (prevTabId !== null) {
     chrome.tabs.sendMessage(prevTabId, { type: 'TCT_STATUS', state: runtimeState }).catch(() => {});
   }
@@ -420,6 +608,11 @@ if (chrome.commands?.onCommand) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return false;
 
+  if (msg.type === 'BG_TIMELINE_READ' && sender.tab) {
+    readTimeline(msg).then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+
   if (msg.target === 'background') {
     if (msg.type === 'OFFSCREEN_STATUS') {
       const p = msg.payload || {};
@@ -448,6 +641,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   (async () => {
     await ensureCacheLoaded();
+    await sessionRestorePromise;
     if (msg.type === 'BG_GET_STATE') {
       const cfg = await getConfig();
       const autoStartPending = Boolean(
@@ -468,36 +662,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         ok: true,
         capturing: Boolean(runtimeState.capturing && tabId && runtimeState.activeTabId === tabId),
+        captureMode,
+        mediaId: selectedMediaId,
+        config: await getConfig(),
         state: runtimeState
       });
     } else if (msg.type === 'BG_VIDEO_ICON_TOGGLE') {
       const tabId = sender?.tab?.id;
       if (!tabId) {
-        sendResponse({ ok: false, error: '未识别当前标签页' });
+        sendResponse({ ok: false, error: t('noTab') });
         return;
       }
-      if (runtimeState.capturing && runtimeState.activeTabId === tabId) {
-        const st = await stopTabCapture();
-        sendResponse({ ok: true, action: 'stopped', state: st });
+      const sameTab = runtimeState.capturing && runtimeState.activeTabId === tabId;
+      if (msg.stop ?? sameTab) {
+        if (sameTab) await stopTabCapture();
+        sendResponse({ ok: true, action: 'stopped', state: runtimeState });
         return;
       }
       try {
-        const st = await startTabCapture(tabId);
+        // Another video in this tab may require a different caption source.
+        if (sameTab) await stopTabCapture();
+        const st = await startTabCapture(tabId, '', msg.mediaId || '');
         sendResponse({ ok: true, action: 'started', state: st });
       } catch (err) {
         if (isActiveTabError(err)) {
           pendingAutoStartTabId = tabId;
-          try {
-            if (chrome.action && typeof chrome.action.openPopup === 'function') {
-              await chrome.action.openPopup().catch(() => {});
-            }
-          } catch {
-            // openPopup may require toolbar gesture in Chrome
-          }
           sendResponse({
             ok: false,
             code: 'NEEDS_ACTIVE_TAB',
-            error: '首次监听此页需授权：请点右上角插件图标或按 Alt+Shift+T（将自动开启）'
+            error: t('grant')
           });
           return;
         }
@@ -522,14 +715,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     } else if (msg.type === 'BG_NATIVE_CAPTION') {
       await handleOffscreenTranscript({
         tabId: sender?.tab?.id || runtimeState.activeTabId,
+        playbackId: msg.playbackId,
+        timeline: msg.timeline,
         original: msg.original,
         deviceUsed: 'native',
         modelId: msg.source || 'native',
         asrMs: 0
       });
       sendResponse({ ok: true });
+    } else if (msg.type === 'BG_ELEMENT_RMS') {
+      const tabId = sender?.tab?.id;
+      if (tabId && captureMode === 'element' && runtimeState.activeTabId === tabId) {
+        runtimeState.rms = Number(msg.rms) || 0;
+        runtimeState.speaking = Boolean(msg.speaking);
+        chrome.runtime.sendMessage({ target: 'popup', type: 'POPUP_STATE', state: runtimeState }).catch(() => {});
+      }
+      sendResponse({ ok: true });
+    } else if (msg.type === 'BG_ELEMENT_AUDIO_SEGMENT') {
+      const tabId = sender?.tab?.id || runtimeState.activeTabId;
+      if (tabId && tabId === runtimeState.activeTabId && captureMode === 'element' && msg.pcmBase64) {
+        clearIdleUnloadTimer();
+        const cfg = await getConfig();
+        sendToOffscreen('OFFSCREEN_TRANSCRIBE_SEGMENT', {
+          tabId,
+          playbackId: msg.playbackId,
+          timeline: msg.timeline,
+          pcmBase64: msg.pcmBase64,
+          config: cfg
+        }).catch(() => {});
+      }
+      sendResponse({ ok: true });
     } else if (msg.type === 'BG_VIDEO_PLAYBACK_STATE') {
-      if (runtimeState.capturing && !nativeCaptureMode && sender?.tab?.id === runtimeState.activeTabId) {
+      if (runtimeState.capturing && captureMode === 'tab' && sender?.tab?.id === runtimeState.activeTabId) {
         sendToOffscreen('OFFSCREEN_SET_PAUSED', { paused: Boolean(msg.paused) }).catch(() => {});
       }
       sendResponse({ ok: true });
@@ -545,7 +762,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         config: cfg
       });
       const t0 = Date.now();
-      const tr = await translator.translate(res.result.original, cfg);
+      const tr = cfg.displayMode === 'original' ? { text: '', cached: false } :
+        await translator.translate(res.result.original, { ...cfg, sourceLang: msg.pcmSamples || msg.audioUrl ? cfg.sourceLang : 'en' });
       const translateMs = Date.now() - t0;
       await cacheStore.flushNow();
       sendResponse({
@@ -560,6 +778,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       });
     } else if (msg.type === 'BG_CLEAR_CACHE') {
+      timelineEpoch++;
+      try {
+        await clearTimeline();
+      } catch {
+        sendResponse({ ok: false, error: t('clearFailed') });
+        return;
+      }
+      if (runtimeState.activeTabId) {
+        await chrome.tabs.sendMessage(runtimeState.activeTabId, { type: 'TCT_CLEAR_TIMELINE' }).catch(() => {});
+      }
       const stats = await translator.clearCache();
       sendResponse({ ok: true, stats });
     } else {
